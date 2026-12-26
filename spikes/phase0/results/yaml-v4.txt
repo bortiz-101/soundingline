@@ -1,0 +1,3 @@
+cert-manager-1m.yaml     records=9411/9411 docs=47/47 differ=0 problems=0 approx=false scan=1.22ms yaml/v4=18ms err=<nil>
+multi-10m.yaml           records=127834/127834 docs=139/139 differ=0 problems=0 approx=false scan=12.33ms yaml/v4=187ms err=<nil>
+openapi-50m.json         records=852797/852797 docs=1/1 differ=0 problems=0 approx=false scan=91.13ms yaml/v4=2.109s err=<nil>
