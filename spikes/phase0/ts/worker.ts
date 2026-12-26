@@ -97,7 +97,6 @@ function handle(m: Msg): void {
       break;
     }
     case 'wsIndex': {
-      const t = performance.now();
       files = [];
       let records = 0;
       for (const p of m.paths) {
@@ -113,11 +112,10 @@ function handle(m: Msg): void {
         records += x.count;
         files.push({ path: p, index: x });
       }
-      port.postMessage({ id: m.id, records, indexMs: performance.now() - t });
+      port.postMessage({ id: m.id, records });
       break;
     }
     case 'wsSearch': {
-      const t = performance.now();
       const q = new Query(m.query), stop = cancelled(m.id);
       const hits: Hit[] = [];
       let total = 0;
@@ -127,7 +125,7 @@ function handle(m: Msg): void {
         total += r.total;
         for (const h of r.hits) hits.push({ ...h, file: f.path });
       }
-      port.postMessage({ id: m.id, hits, total, queryMs: performance.now() - t });
+      port.postMessage({ id: m.id, hits, total });
       break;
     }
   }
@@ -149,9 +147,8 @@ function build(doc: string, d: Doc): void {
 function search(m: Extract<Msg, { type: 'search' }>): void {
   const r = indexes.get(m.doc);
   if (!r || m.wait && r.version < m.version) { waiting.push(m); return; }
-  const t = performance.now();
   const res = new Query(m.query).run(r.index, 200, cancelled(m.id));
-  port.postMessage(res ? { id: m.id, version: r.version, ...res, queryMs: performance.now() - t } : { id: m.id, cancelled: true });
+  port.postMessage(res ? { id: m.id, version: r.version, ...res } : { id: m.id, cancelled: true });
 }
 
 function apply(d: Doc, c: Change): void {
@@ -180,13 +177,8 @@ function read(path: string): Uint8Array {
     const st = fstatSync(fd);
     if (!st.isFile() || st.size > 64 << 20) throw new Error('not a readable file');
     const b = new Uint8Array(new ArrayBuffer(st.size));
-    let n = 0;
-    while (n < b.length) {
-      const k = readSync(fd, b, n, b.length - n, null);
-      if (k === 0) break;
-      n += k;
-    }
-    return b.subarray(0, n);
+    readSync(fd, b);
+    return b;
   } finally {
     closeSync(fd);
   }

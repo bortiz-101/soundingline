@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"log"
 	"os"
 	"runtime"
 	"strconv"
@@ -21,9 +22,8 @@ import (
 )
 
 const (
-	maxMessage = 256 << 20
-	maxFile    = 64 << 20
-	maxHits    = 200
+	maxFile = 64 << 20
+	maxHits = 200
 )
 
 type request struct {
@@ -86,22 +86,17 @@ func main() {
 		body, raw, err := readFrame(in)
 		if err != nil {
 			if err != io.EOF {
-				fmt.Fprintln(os.Stderr, "engine: bad frame:", err)
-				os.Exit(1)
+				log.Fatal("bad frame: ", err)
 			}
 			return
 		}
 		var r request
 		var p params
 		if err := json.Unmarshal(body, &r); err != nil {
-			fmt.Fprintln(os.Stderr, "engine: bad message")
-			os.Exit(1)
+			log.Fatal("bad message")
 		}
-		if len(r.Params) > 0 {
-			if err := json.Unmarshal(r.Params, &p); err != nil {
-				fmt.Fprintln(os.Stderr, "engine: bad params")
-				os.Exit(1)
-			}
+		if err := json.Unmarshal(r.Params, &p); err != nil {
+			log.Fatal("bad params")
 		}
 		if !s.handle(r, p, raw) {
 			return
@@ -129,9 +124,6 @@ func readFrame(in *bufio.Reader) (body, raw []byte, err error) {
 		if err != nil {
 			return nil, nil, err
 		}
-	}
-	if n < 0 || rawN < 0 || n > maxMessage || rawN > maxMessage {
-		return nil, nil, fmt.Errorf("length out of range")
 	}
 	body = make([]byte, n)
 	if _, err = io.ReadFull(in, body); err != nil {
@@ -177,14 +169,11 @@ func (s *server) handle(r request, p params, raw []byte) bool {
 	}
 	switch r.Method {
 	case "initialize":
-		if p.Root != "" {
-			root, err := os.OpenRoot(p.Root)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, "engine: cannot open root")
-				os.Exit(1)
-			}
-			s.root = root
+		root, err := os.OpenRoot(p.Root)
+		if err != nil {
+			log.Fatal("cannot open root")
 		}
+		s.root = root
 		s.reply(r.ID, m{"protocol": 1})
 	case "document/open":
 		d := &document{json: p.JSON, version: p.Version, building: true}
@@ -225,12 +214,11 @@ func (s *server) handle(r request, p params, raw []byte) bool {
 			x, v := d.index, d.indexVer
 			d.mu.Unlock()
 			q := query.Parse(p.Query)
-			t := time.Now()
 			hits, total := q.Run(x, maxHits, cancel)
 			if total < 0 {
 				return m{"cancelled": true}
 			}
-			return m{"version": v, "hits": hits, "total": total, "queryMs": ms(t)}
+			return m{"version": v, "hits": hits, "total": total}
 		})
 	case "document/digest":
 		d := s.docs[p.DocumentID]
@@ -299,13 +287,12 @@ func (d *document) apply(c change) {
 }
 
 func (s *server) indexFiles(p params, cancel *atomic.Bool) any {
-	t := time.Now()
 	workers := p.Workers
 	if workers <= 0 {
 		workers = runtime.GOMAXPROCS(0)
 	}
 	files := make([]file, len(p.Paths))
-	var next, failed atomic.Int64
+	var next atomic.Int64
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Go(func() {
@@ -316,8 +303,7 @@ func (s *server) indexFiles(p params, cancel *atomic.Bool) any {
 				}
 				src, err := s.read(p.Paths[i])
 				if err != nil {
-					failed.Add(1)
-					continue
+					log.Fatal("cannot read a workspace file")
 				}
 				x, ok := scan.Scan(src, strings.HasSuffix(p.Paths[i], ".json"), nil, cancel)
 				if !ok {
@@ -340,7 +326,7 @@ func (s *server) indexFiles(p params, cancel *atomic.Bool) any {
 	s.filesMu.Lock()
 	s.files = files
 	s.filesMu.Unlock()
-	return m{"records": n, "failed": failed.Load(), "indexMs": ms(t)}
+	return m{"records": n}
 }
 
 func (s *server) read(path string) ([]byte, error) {
@@ -357,15 +343,11 @@ func (s *server) read(path string) ([]byte, error) {
 		return nil, fmt.Errorf("not a readable file")
 	}
 	b := make([]byte, st.Size())
-	n, err := io.ReadFull(f, b)
-	if err == io.ErrUnexpectedEOF || err == io.EOF {
-		err = nil
-	}
-	return b[:n], err
+	_, err = io.ReadFull(f, b)
+	return b, err
 }
 
 func (s *server) searchFiles(p params, cancel *atomic.Bool) any {
-	t := time.Now()
 	s.filesMu.Lock()
 	files := s.files
 	s.filesMu.Unlock()
@@ -408,5 +390,5 @@ func (s *server) searchFiles(p params, cancel *atomic.Bool) any {
 		total += r.total
 		hits = append(hits, r.hits[:min(len(r.hits), maxHits-len(hits))]...)
 	}
-	return m{"hits": hits, "total": total, "queryMs": ms(t)}
+	return m{"hits": hits, "total": total}
 }

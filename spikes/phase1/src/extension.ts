@@ -10,7 +10,7 @@ const supported = /\.(ya?ml|json|jsonc)$/i;
 interface Item extends vscode.QuickPickItem { hit?: Match }
 
 let worker: Worker | undefined;
-let opened = ''; // key of the text the worker holds
+let opened = ''; // document and version the worker holds
 let requestId = 0;
 let onResponse: ((r: Response) => void) | undefined;
 
@@ -29,52 +29,37 @@ export function activate(context: vscode.ExtensionContext): typeof probe {
 
 function post(m: Request, transfer: ArrayBuffer[] = []): void {
   if (!worker) {
-    const w = new Worker(join(__dirname, 'worker.js'));
-    const gone = () => { if (worker === w) { worker = undefined; opened = ''; } };
-    w.on('message', (r: Response) => onResponse?.(r));
-    w.on('error', () => { gone(); void vscode.window.showErrorMessage('Soundingline: the search worker stopped. Run the command again.'); });
-    w.on('exit', gone);
-    worker = w;
+    worker = new Worker(join(__dirname, 'worker.js'));
+    worker.on('message', (r: Response) => onResponse?.(r));
+    worker.on('error', () => void vscode.window.showErrorMessage('Soundingline: the search worker stopped. Run the command again.'));
+    worker.on('exit', () => { worker = undefined; opened = ''; });
   }
   worker.postMessage(m, transfer);
 }
 
-function searchable(): vscode.TextEditor | undefined {
-  const editor = vscode.window.activeTextEditor;
-  return editor && (supported.test(editor.document.uri.path) || /^(yaml|jsonc?|helm|dockercompose)$/.test(editor.document.languageId)) ? editor : undefined;
-}
-
-/** Above 50 MB, VS Code shows a tab but gives extensions no TextEditor or TextDocument. */
-async function tooLarge(): Promise<boolean> {
-  const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
-  if (vscode.window.activeTextEditor || !(input instanceof vscode.TabInputText)) return false;
-  return vscode.workspace.fs.stat(input.uri).then((s) => s.size > SYNC_LIMIT, () => false);
-}
-
-/** Hands the text to the worker unless it already has this version. Returns its key. */
-function load(d: vscode.TextDocument): string {
-  const k = `${d.uri}#${d.version}`;
-  if (k !== opened) send(k, d.languageId.startsWith('json') || /\.jsonc?$/i.test(d.uri.path), new TextEncoder().encode(d.getText()));
-  return k;
-}
-
-function send(k: string, json: boolean, src: Uint8Array): void {
-  const own = src.byteLength === src.buffer.byteLength ? src : src.slice();
-  post({ type: 'open', key: k, json, src: own }, [own.buffer as ArrayBuffer]);
-  opened = k;
+/** Hands the text to the worker unless it already has this version. */
+function load(d: vscode.TextDocument): void {
+  const version = `${d.uri}#${d.version}`;
+  if (version === opened) return;
+  const src = new TextEncoder().encode(d.getText());
+  post({ type: 'open', json: d.languageId.startsWith('json'), src }, [src.buffer]);
+  opened = version;
 }
 
 async function find(): Promise<void> {
-  const editor = searchable();
-  if (!editor) {
-    void vscode.window.showInformationMessage(await tooLarge()
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || !supported.test(editor.document.uri.path) && !/^(yaml|jsonc?|helm|dockercompose)$/.test(editor.document.languageId)) {
+    // Above 50 MB, VS Code shows a tab but gives extensions no TextEditor or TextDocument.
+    const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+    const tooLarge = !editor && input instanceof vscode.TabInputText && (await vscode.workspace.fs.stat(input.uri)).size > SYNC_LIMIT;
+    void vscode.window.showInformationMessage(tooLarge
       ? 'Soundingline: files over 50 MB are not supported, because VS Code does not share them with extensions.'
       : 'Soundingline: open a YAML or JSON file first.');
     return;
   }
   const before = { selections: editor.selections, top: editor.visibleRanges[0] };
   const picker = vscode.window.createQuickPick<Item>();
-  let shownQuery = '', sentAt = 0, sentId = -1, k = '', accepted = false;
+  let shownQuery = '', sentAt = 0, accepted = false;
   probe.picker = picker;
   picker.placeholder = 'Key or path, for example containers.image or @Deployment/web spec.replicas';
 
@@ -82,13 +67,13 @@ async function find(): Promise<void> {
   const restore = () => {
     clear();
     editor.selections = before.selections;
-    if (before.top) editor.revealRange(new vscode.Range(before.top.start, before.top.start), vscode.TextEditorRevealType.AtTop);
+    editor.revealRange(before.top, vscode.TextEditorRevealType.AtTop);
   };
   const range = (h: Match) => new vscode.Range(h.line, h.char, h.line, h.end);
 
   const search = () => {
     const query = picker.value.trim();
-    const id = sentId = ++requestId;
+    requestId++;
     sentAt = performance.now();
     if (!query) {
       picker.items = [];
@@ -97,13 +82,13 @@ async function find(): Promise<void> {
       return;
     }
     picker.busy = true;
-    k = load(editor.document);
+    load(editor.document);
     shownQuery = query;
-    post({ type: 'search', id, key: k, query });
+    post({ type: 'search', id: requestId, query });
   };
   onResponse = (r) => {
-    // Only the answer to the newest query on the newest text may reach the screen.
-    if (r.id !== sentId || r.key !== k) return;
+    // Only the answer to the newest query may reach the screen. An edit sends a new query.
+    if (r.id !== requestId) return;
     picker.busy = false;
     picker.title = [r.total > r.hits.length ? `First ${r.hits.length} of ${r.total} matches` : '', r.approx ? 'Template: results are approximate' : ''].filter(Boolean).join(' · ') || undefined;
     if (r.total === 0) clear();
@@ -132,7 +117,7 @@ async function find(): Promise<void> {
     }),
     picker.onDidHide(() => {
       if (!accepted) restore();
-      sentId = -1;
+      requestId++; // drop an answer that is still on its way
       probe.picker = undefined;
       subs.forEach((s) => s.dispose());
       picker.dispose();
@@ -146,9 +131,9 @@ async function find(): Promise<void> {
 function item(hit: Match): Item {
   // The end of a path says the most, and Quick Pick cuts off the right side: put the key first.
   const p = hit.path.replace(/^\./, '');
-  const at = /(?:"(?:[^"\\]|\\.)*"|[^."[\]]+)(?:\[\d+\])*$/.exec(p)?.index ?? 0;
+  const at = /(?:"[^"]*"|[^."[\]]+)(?:\[\d+\])*$/.exec(p)?.index ?? 0;
   return {
-    label: p.slice(at) || p,
+    label: p.slice(at),
     description: [p.slice(0, at).replace(/\.$/, ''), hit.resource, `line ${hit.line + 1}`].filter(Boolean).join('  ·  '),
     alwaysShow: true, // the engine already filtered; VS Code must not filter again
     hit,

@@ -110,13 +110,10 @@ const tests: Record<string, () => Promise<unknown>> = {
     await until('tab', () => (vscode.window.tabGroups.activeTabGroup.activeTab?.input as vscode.TabInputText)?.uri?.path.endsWith('big-51.yaml'));
     await sleep(1500);
     assert.equal(vscode.window.activeTextEditor, undefined);
-    const real = vscode.window.showInformationMessage, said: string[] = [];
-    (vscode.window as { showInformationMessage: unknown }).showInformationMessage = (m: string) => { said.push(m); return Promise.resolve(undefined); };
-    try {
-      await cmd('soundingline.find');
-    } finally {
-      (vscode.window as { showInformationMessage: unknown }).showInformationMessage = real;
-    }
+    const said: string[] = [];
+    // Never put back: this is the last test.
+    (vscode.window as { showInformationMessage: unknown }).showInformationMessage = async (m: string) => { said.push(m); };
+    await cmd('soundingline.find');
     assert.match(said.join(), /files over 50 MB are not supported/);
     assert.equal(probe.picker, undefined);
     return `openTextDocument says: ${err.replace(/file:\S+\//, '')}`;
@@ -128,7 +125,7 @@ export async function run(): Promise<void> {
   log(`VS Code ${vscode.version}`);
   let failed = 0;
   for (const [name, f] of Object.entries(tests)) {
-    try { const note = await f(); log(`ok   ${name}${note ? `: ${note}` : ''}`); } catch (e) { failed++; log(`FAIL ${name}: ${(e as Error).message}`); if (probe.picker) probe.picker.hide(); await sleep(200); }
+    try { const note = await f(); log(`ok   ${name}${note ? `: ${note}` : ''}`); } catch (e) { failed++; log(`FAIL ${name}: ${(e as Error).message}`); probe.picker?.hide(); await sleep(200); }
   }
   if (failed) throw new Error(`${failed} failed`);
 }

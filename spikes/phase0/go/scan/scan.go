@@ -204,7 +204,7 @@ func (s *scanner) marker(p int32, c byte) bool {
 	return d == ' ' || d == '\t' || d == '\n' || d == '\r'
 }
 
-// syncLine moves ln to the line containing p, then past it.
+// lineAfter moves ln to the line containing p, then past it.
 func (s *scanner) lineAfter(p int32) {
 	s.lineOf(p)
 	s.ln++

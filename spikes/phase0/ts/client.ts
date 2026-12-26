@@ -6,7 +6,7 @@ import { MessageChannel, Worker } from 'node:worker_threads';
 import type { Hit } from './query.ts';
 import type { Change } from './worker.ts';
 
-export interface Result { cancelled?: boolean; hits?: Hit[]; total?: number; version?: number; records?: number; digest?: number; problems?: number; scanMs?: number; queryMs?: number; indexMs?: number }
+export interface Result { cancelled?: boolean; hits?: Hit[]; total?: number; version?: number; records?: number; digest?: number; problems?: number; scanMs?: number }
 export interface Pending { id: number; result: Promise<Result> }
 
 export interface Client {

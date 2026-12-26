@@ -1,6 +1,7 @@
 // Phase 0 benchmark. Run it with VS Code's own runtime, which is what an extension host uses:
 //   ELECTRON_RUN_AS_NODE=1 /usr/share/code/code bench.ts [repeats] [case filter, a regex] [output name]
 // Every scenario runs in a fresh host process per repeat. Results: ../results/raw/*.json and a table on stdout.
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { cpus, release } from 'node:os';
@@ -95,7 +96,7 @@ const scenarios: Record<string, (make: () => Client, file: string) => Promise<Ou
   /** Peak memory of host plus engine after open, edits and queries. Subtract the `none` run. */
   async memory(make, file) {
     const text = load(file), json = file.endsWith('.json');
-    if (process.argv[4] === 'none') return { peak: [hwm('self')] };
+    if (process.argv[3] === 'none') return { peak: [hwm('self')] };
     const c = make();
     await c.ready;
     await c.open('d', 1, text, json).result;
@@ -112,7 +113,7 @@ const scenarios: Record<string, (make: () => Client, file: string) => Promise<Ou
     const text = load(file), json = file.endsWith('.json');
     const c = make();
     await c.ready;
-    const out: Out = { cancel: [], late: [] };
+    const out: Out = { cancel: [] };
     for (let i = 0; i < 5; i++) {
       const o = c.open('d', 1, text, json);
       // Wait until the engine has the text and is scanning.
@@ -120,7 +121,8 @@ const scenarios: Record<string, (make: () => Client, file: string) => Promise<Ou
       const t = now();
       c.cancel(o.id);
       const r = await o.result;
-      (r.cancelled ? out.cancel : out.late).push(now() - t);
+      out.cancel.push(now() - t);
+      assert(r.cancelled);
     }
     await c.close();
     return out;
@@ -129,10 +131,10 @@ const scenarios: Record<string, (make: () => Client, file: string) => Promise<Ou
   async workspace(make) {
     const root = join(dir, 'workspace');
     const paths = readdirSync(root, { recursive: true }).map(String).filter((p) => p.endsWith('.yaml')).sort();
-    if (process.argv[4] === 'none') return { peak: [hwm('self')] };
+    if (process.argv[3] === 'none') return { peak: [hwm('self')] };
     const c = make();
     await c.ready;
-    const out: Out = { index: [], indexWarm: [], query: [], block: [], cancel: [], late: [] };
+    const out: Out = { index: [], indexWarm: [], query: [], block: [], cancel: [] };
     let records;
     out.block.push(await blocked(async () => {
       const t = now();
@@ -152,7 +154,8 @@ const scenarios: Record<string, (make: () => Client, file: string) => Promise<Ou
       const t = now();
       c.cancel(o.id);
       const r = await o.result;
-      (r.cancelled ? out.cancel : out.late).push(now() - t);
+      out.cancel.push(now() - t);
+      assert(r.cancelled);
     }
     const t = now();
     await c.wsIndex(paths).result;
@@ -165,7 +168,6 @@ const scenarios: Record<string, (make: () => Client, file: string) => Promise<Ou
 if (process.argv[2] === 'run') {
   const [, , , impl, scenario, file] = process.argv;
   const root = scenario === 'workspace' ? join(dir, 'workspace') : dir;
-  process.argv[4] = impl; // read by the scenarios that have a `none` baseline
   const r = await scenarios[scenario](() => impls[impl](root), file);
   process.stdout.write(JSON.stringify(r));
 } else {

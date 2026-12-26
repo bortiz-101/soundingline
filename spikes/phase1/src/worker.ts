@@ -4,21 +4,20 @@ import { Query, type Hit } from '../../phase0/ts/query.ts';
 import { DOC, KEY_END, KEY_START, LINE, META, scan, STRIDE, VAL_END, VAL_START, type Index } from '../../phase0/ts/scan.ts';
 
 export type Request =
-  | { type: 'open'; key: string; json: boolean; src: Uint8Array }
-  | { type: 'search'; id: number; key: string; query: string };
+  | { type: 'open'; json: boolean; src: Uint8Array }
+  | { type: 'search'; id: number; query: string };
 export interface Match extends Hit { resource: string }
-export interface Response { id: number; key: string; hits: Match[]; total: number; approx: boolean }
+export interface Response { id: number; hits: Match[]; total: number; approx: boolean }
 
-let current: { key: string; index: Index } | undefined;
+let index: Index; // `open` always comes before `search`
 
 parentPort!.on('message', (m: Request) => {
   if (m.type === 'open') {
-    current = { key: m.key, index: scan(m.src, m.json, undefined, (n) => new ArrayBuffer(n))! };
+    index = scan(m.src, m.json, undefined, (n) => new ArrayBuffer(n))!;
     return;
   }
-  if (current?.key !== m.key) return;
-  const { hits, total } = new Query(m.query).run(current.index, 200)!;
-  const res: Response = { id: m.id, key: m.key, hits: name(current.index, hits), total, approx: current.index.approx };
+  const { hits, total } = new Query(m.query).run(index, 200)!;
+  const res: Response = { id: m.id, hits: name(index, hits), total, approx: index.approx };
   parentPort!.postMessage(res);
 });
 
@@ -32,7 +31,7 @@ function name(x: Index, hits: Hit[]): Match[] {
       let kind = '', title = '', meta = -1;
       for (next++; next < x.count && (x.recs[next * STRIDE + META] & 255) !== DOC; next++) {
         const o = next * STRIDE, parent = x.recs[o];
-        if (parent !== doc && (parent !== meta || meta < 0)) continue;
+        if (parent !== doc && parent !== meta) continue;
         const k = text(x, o + KEY_START, o + KEY_END);
         if (parent === doc && k === 'kind') kind = text(x, o + VAL_START, o + VAL_END);
         else if (parent === doc && k === 'metadata') meta = next;

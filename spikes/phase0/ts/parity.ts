@@ -36,7 +36,7 @@ for (const f of files) {
     await look();
     seen.push(log);
   }
-  for (const s of seen.slice(1)) assert.deepEqual(JSON.parse(JSON.stringify(s)), JSON.parse(JSON.stringify(seen[0]).replace(/"hits":null/g, '"hits":[]')));
+  for (const s of seen.slice(1)) assert.deepEqual(s, seen[0]);
   const log = seen[0] as [string, number, number][];
   console.log('same', f, JSON.stringify(log[queries.length]), log.slice(0, queries.length).map((l) => l[2]).join(' '));
 }

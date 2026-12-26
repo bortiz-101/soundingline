@@ -40,13 +40,12 @@ type Hit struct {
 // Parse covers the 0.1.0 rows that affect speed; it reports no errors.
 func Parse(q string) Query {
 	var r Query
-	r.fold = strings.ToLower(q) == q
 	if strings.HasPrefix(q, "@") {
 		res, rest, _ := strings.Cut(q[1:], " ")
 		r.kind, r.name, _ = strings.Cut(res, "/")
 		q = rest
-		r.fold = strings.ToLower(q) == q
 	}
+	r.fold = strings.ToLower(q) == q
 	var buf []byte
 	quoted := false
 	flush := func() {
@@ -55,11 +54,9 @@ func Parse(q string) Query {
 		}
 		s := string(buf)
 		switch {
-		case quoted:
-			r.segs = append(r.segs, seg{typ: segKey, name: s})
-		case s == "*":
+		case !quoted && s == "*":
 			r.segs = append(r.segs, seg{typ: segAny})
-		case s == "**":
+		case !quoted && s == "**":
 			r.segs = append(r.segs, seg{typ: segDeep})
 		default:
 			r.segs = append(r.segs, seg{typ: segKey, name: s})

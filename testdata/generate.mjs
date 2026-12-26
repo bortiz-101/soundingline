@@ -54,12 +54,10 @@ write('multi-10m.yaml', join(take([...prom, ...argo, ...cert, ...istio, ...old, 
 {
   const crd = prom.find((d) => /^ {2}name: prometheuses\.monitoring\.coreos\.com$/m.test(d));
   const start = crd.indexOf('\n  versions:\n') + '\n  versions:\n'.length;
-  const rest = crd.slice(start);
-  const endRel = rest.search(/^( ? ?[^ \n-])/m);
-  const item = endRel < 0 ? rest : rest.slice(0, endRel), tail = endRel < 0 ? '' : rest.slice(endRel);
+  const item = crd.slice(start); // one version, and nothing after it
   let body = '';
   for (let i = 1; body.length < 10_000_000; i++) body += item.replace(/^ {4}name: \S+$/m, `    name: v${i}`);
-  write('single-crd-10m.yaml', crd.slice(0, start) + body + tail);
+  write('single-crd-10m.yaml', crd.slice(0, start) + body);
 }
 // 50 MB JSON: the Kubernetes OpenAPI document repeated under numbered keys.
 {
