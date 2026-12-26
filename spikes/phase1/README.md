@@ -1,20 +1,39 @@
-# Phase 1 spike: Quick Pick with live preview
+# Phase 1: search with live preview
 
-Throwaway code built on the phase 0 scanner. The gate question is whether the owner finds the interaction useful.
+This is a prototype of the search command. It was built to find out whether searching this way is useful. It uses the scanner from phase 0.
 
-Try it from the repository root (build first with Node.js 22+):
+This is experimental code. Do not import it from the product.
+
+## Try it
+
+You need Node.js 22 or later to build the prototype. Run these commands from the root of the repository, in a terminal on your own computer. The `code` command in a remote terminal cannot open a development window.
 
 ```bash
 (cd spikes/phase1 && npm ci --ignore-scripts && npm run build)
 code --extensionDevelopmentPath="$PWD/spikes/phase1" testdata/generated
 ```
 
-Open a file and run **Soundingline: Find Key in Current File** from the Command Palette. Good queries for `multi-10m.yaml`: `replicas`, `containers.image`, `image: argo`, `@Deployment spec.**.image`, `labels."app.kubernetes.io/name"`.
+1. Open `multi-10m.yaml`.
+2. Open the Command Palette and run **Soundingline: Find Key in Current File**.
+3. Type a query, such as `replicas`, `containers.image`, `image: argo` or `@Deployment spec.**.image`.
 
-- Arrow keys preview a result without moving the cursor. Enter goes there. Escape restores the cursor and scroll position.
-- Each row shows the key first, then its parent path, the resource, and the line.
-- Files over 50 MB are refused with a message.
+Each row shows the key, then its parent path, the Kubernetes resource and the line number.
 
-`npm test` runs the tests in the installed VS Code, headless and with a temporary profile. It needs `testdata/generated`.
+| Key | Action |
+| --- | --- |
+| Up, Down | Shows the result in the editor without moving the cursor |
+| Enter | Moves the cursor to the result |
+| Escape | Returns to the original cursor and scroll position |
 
-Known gaps, on purpose: one worker, a full re-index on every edit, no cancellation, no ranking (file order), no copy path. How VS Code highlights matching letters in labels cannot be read through its API, so check it by eye.
+## Limits
+
+- Files over 50 MB are not supported.
+- Every edit indexes the whole file again.
+- Results are in file order.
+- A search cannot be cancelled, and paths cannot be copied.
+
+## Test it
+
+Create the fixtures with `node testdata/generate.mjs`, then run `npm test` in this folder. The tests run in your installed copy of VS Code, without a window and with a temporary profile.
+
+VS Code does not tell extensions which letters it highlights in the list, so check that yourself.
