@@ -1,0 +1,81 @@
+%YAML 1.2
+---
+# Hand-written for this repository (Apache-2.0). Valid YAML that a naive scanner gets wrong.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: torture
+  labels: {app.kubernetes.io/name: web, "quoted key": 'it''s', nested: {a: [1, 2, {b: c}], d: }}
+  annotations:
+    "app.kubernetes.io/part-of": "a \"quoted\" value: with # punctuation"
+    'single ''quoted'' key': yes
+data:
+  application.yaml: |
+    database:
+      host: not-a-key
+    # not a comment
+
+    password: not-a-key
+  folded: >-
+    text: still text
+      more: text
+  indented: |2
+      leading spaces
+    then: text
+  plain multi: first line
+    second line
+    third # comment
+  double multi: "first: line
+    second: line"
+  url: http://example.com:8080/path#fragment
+  empty:
+  after-empty: 1
+---
+kind: Deployment
+metadata: {name: web}
+spec:
+  replicas: 3
+  template:
+    spec:
+      containers:
+      - name: web
+        image: nginx:1.27
+        args: ["--flag", "a: b", '{not: flow}']
+        ports:
+        - containerPort: 80
+        - {containerPort: 443, name: https}
+      -   name: sidecar
+          image: &img busybox
+          command:
+          - sh
+          - -c
+          - |
+            echo "key: value"
+            exit 0
+      - name: alias
+        image: *img
+  matrix:
+  - - a
+    - b: 1
+      c: 2
+  - [x, y: z]
+defaults: &defaults
+  cpu: 1
+merged:
+  <<: *defaults
+  !!str tagged: !!int 5
+  &anchored key: value
+...
+---
+- top
+- level: list
+--- {flow: document, list: [1, 2]}
+--- |
+  block: scalar document
+---
+? explicit
+: value
+? other explicit
+:
+  nested: true
+last: end
