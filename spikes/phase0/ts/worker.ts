@@ -1,188 +1,301 @@
-// TypeScript engine: one worker thread. client.ts decides how many run and which role each has.
+/**
+ * Entry point of a worker thread that indexes and searches documents.
+ *
+ * `WorkerClient` in `client.ts` starts one or more of these threads and decides what each one
+ * does. With two or more threads, the first indexes documents and the second answers queries.
+ *
+ * @module
+ */
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { parentPort, receiveMessageOnPort, workerData, type MessagePort } from 'node:worker_threads';
-import { offset, Query, type Hit } from './query.ts';
-import { lineStarts, scan, type Alloc, type Index } from './scan.ts';
+import { Query, toByteOffset, type Hit } from './query.ts';
+import { findLineStarts, scan, type Allocate, type DocumentIndex, type IsCancelled } from './scan.ts';
 
-export interface Change { startLine: number; startChar: number; endLine: number; endChar: number; text: string }
-export type Msg =
-  | { type: 'link'; port: MessagePort }
-  | { type: 'open'; id: number; doc: string; version: number; json: boolean; src: Uint8Array }
-  | { type: 'change'; doc: string; version: number; changes: Change[] }
-  | { type: 'index'; doc: string; version: number; index: Index }
-  | { type: 'free'; buffers: ArrayBufferLike[] }
-  | { type: 'search'; id: number; doc: string; version: number; query: string; wait: boolean }
-  | { type: 'digest'; id: number; doc: string }
-  | { type: 'wsIndex'; id: number; paths: string[] }
-  | { type: 'wsSearch'; id: number; query: string };
+/** Text that replaces a range of a document. Lines count from 0, columns are UTF-16 code units. */
+export interface TextChange {
+  startLine: number;
+  startCharacter: number;
+  endLine: number;
+  endCharacter: number;
+  text: string;
+}
 
-const port = parentPort!;
-const { flags, shared, root } = workerData as { flags: Int32Array; shared: boolean; root: string };
-const fresh: Alloc = shared ? (n) => new SharedArrayBuffer(n) : (n) => new ArrayBuffer(n);
-// Large buffers of retired indexes are used again: V8 is slow to collect shared memory.
-let free: ArrayBufferLike[] = [];
-const alloc: Alloc = (n) => {
-  if (n < 1 << 16) return fresh(n);
-  const i = free.findIndex((b) => b.byteLength >= n && b.byteLength <= n * 2);
-  return i < 0 ? fresh(n + (n >> 4)) : free.splice(i, 1)[0];
+/** Data that a worker receives when it starts. */
+export interface WorkerOptions {
+  /** Shared memory used to cancel requests. See `isRequestCancelled`. */
+  cancelFlags: Int32Array;
+  /** True if other threads read the indexes that this worker builds. */
+  usesSharedMemory: boolean;
+  /** Folder that contains the workspace files. */
+  root: string;
+}
+
+/** Messages that a worker accepts. A message with an `id` gets a reply with the same `id`. */
+export type WorkerMessage =
+  | { type: 'connect'; port: MessagePort }
+  | { type: 'document/open'; id: number; documentId: string; version: number; isJson: boolean; source: Uint8Array }
+  | { type: 'document/change'; documentId: string; version: number; changes: TextChange[] }
+  | { type: 'document/digest'; id: number; documentId: string }
+  | { type: 'index/publish'; documentId: string; version: number; index: DocumentIndex }
+  | { type: 'index/release'; buffers: ArrayBufferLike[] }
+  | SearchFileMessage
+  | { type: 'workspace/index'; id: number; paths: string[] }
+  | { type: 'search/workspace'; id: number; query: string };
+
+interface SearchFileMessage {
+  type: 'search/file';
+  id: number;
+  documentId: string;
+  version: number;
+  query: string;
+  /** True to wait for this version. False to search the newest index that is ready. */
+  waitForVersion: boolean;
+}
+
+/** The current text of a document, which can be newer than its index. */
+interface OpenDocument {
+  isJson: boolean;
+  source: Uint8Array;
+  lineStarts: Int32Array;
+  version: number;
+  isIndexScheduled: boolean;
+}
+
+const MAX_HITS = 200;
+const MAX_FILE_SIZE = 64 * 1024 * 1024;
+/** Smaller buffers are cheap to allocate, so they are not kept for reuse. */
+const MIN_REUSED_SIZE = 64 * 1024;
+const MAX_FREE_BUFFERS = 6;
+
+const parent = parentPort!;
+const { cancelFlags, usesSharedMemory, root } = workerData as WorkerOptions;
+
+const documents = new Map<string, OpenDocument>();
+const publishedIndexes = new Map<string, { index: DocumentIndex; version: number }>();
+let waitingSearches: SearchFileMessage[] = [];
+let workspaceFiles: { path: string; index: DocumentIndex }[] = [];
+/** Connects the indexing thread and the query thread. Not set if one thread does both. */
+let peer: MessagePort | undefined;
+/** Buffers of replaced indexes. JavaScript frees shared memory slowly, so these are used again. */
+let freeBuffers: ArrayBufferLike[] = [];
+
+function createBuffer(byteLength: number): ArrayBufferLike {
+  return usesSharedMemory ? new SharedArrayBuffer(byteLength) : new ArrayBuffer(byteLength);
+}
+
+const allocate: Allocate = (byteLength) => {
+  if (byteLength < MIN_REUSED_SIZE) return createBuffer(byteLength);
+  const match = freeBuffers.findIndex((buffer) => buffer.byteLength >= byteLength && buffer.byteLength <= byteLength * 2);
+  // Leave some room, so that the buffer still fits after small edits.
+  return match < 0 ? createBuffer(byteLength + (byteLength >> 4)) : freeBuffers.splice(match, 1)[0];
 };
-const release = (buffers: ArrayBufferLike[]) => { free = [...buffers.filter((b) => b.byteLength >= 1 << 16), ...free].slice(0, 6); };
-const cancelled = (id: number) => () => Atomics.load(flags, id & 1023) === id;
 
-interface Doc { json: boolean; src: Uint8Array; lines: Int32Array; version: number; openId: number; scheduled: boolean }
-const docs = new Map<string, Doc>();
-const indexes = new Map<string, { index: Index; version: number }>();
-let waiting: Extract<Msg, { type: 'search' }>[] = [];
-let files: { path: string; index: Index }[] = [];
-let queryPort: MessagePort | undefined;
+function releaseBuffers(buffers: ArrayBufferLike[]): void {
+  const reusable = buffers.filter((buffer) => buffer.byteLength >= MIN_REUSED_SIZE);
+  freeBuffers = [...reusable, ...freeBuffers].slice(0, MAX_FREE_BUFFERS);
+}
 
-function handle(m: Msg): void {
-  switch (m.type) {
-    case 'link':
-      // The indexing worker sends finished indexes over this port; the query worker listens.
-      queryPort = m.port;
-      m.port.on('message', handle);
+/**
+ * Creates a function that checks whether a request was cancelled.
+ *
+ * The client cancels a request by writing its ID to shared memory. A message would not work,
+ * because a busy worker cannot receive messages.
+ */
+function isRequestCancelled(id: number): IsCancelled {
+  return () => Atomics.load(cancelFlags, id % cancelFlags.length) === id;
+}
+
+function handleMessage(message: WorkerMessage): void {
+  switch (message.type) {
+    case 'connect':
+      peer = message.port;
+      peer.on('message', handleMessage);
       break;
-    case 'open': {
-      const lines = lineStarts(m.src, alloc, cancelled(m.id));
-      if (!lines) { port.postMessage({ id: m.id, cancelled: true }); break; }
-      const d: Doc = { json: m.json, src: m.src, lines, version: m.version, openId: m.id, scheduled: false };
-      docs.set(m.doc, d);
-      build(m.doc, d);
+    case 'document/open': {
+      const { id, documentId, version, isJson, source } = message;
+      const lineStarts = findLineStarts(source, allocate, isRequestCancelled(id));
+      if (!lineStarts) {
+        parent.postMessage({ id, cancelled: true });
+        break;
+      }
+      const document = { isJson, source, lineStarts, version, isIndexScheduled: false };
+      documents.set(documentId, document);
+      buildIndex(documentId, document, id);
       break;
     }
-    case 'change': {
-      const d = docs.get(m.doc)!;
-      for (const c of m.changes) apply(d, c);
-      d.version = m.version;
-      if (!d.scheduled) {
-        d.scheduled = true;
+    case 'document/change': {
+      const document = documents.get(message.documentId)!;
+      for (const change of message.changes) applyChange(document, change);
+      document.version = message.version;
+      if (!document.isIndexScheduled) {
+        document.isIndexScheduled = true;
         setImmediate(() => {
-          // Take in every edit that is already queued, then scan once.
-          for (let r; (r = receiveMessageOnPort(port)); ) handle(r.message as Msg);
-          d.scheduled = false;
-          build(m.doc, d);
+          // Apply every change that is already waiting, then scan only once.
+          for (let next; (next = receiveMessageOnPort(parent)); ) handleMessage(next.message as WorkerMessage);
+          document.isIndexScheduled = false;
+          buildIndex(message.documentId, document);
         });
       }
       break;
     }
-    case 'free':
-      release(m.buffers);
-      break;
-    case 'index': {
-      const old = indexes.get(m.doc)?.index;
-      if (old) {
-        // The indexing side has moved past this version, so nothing else reads it.
-        const kept = [m.index.src.buffer, m.index.recs.buffer, m.index.lines.buffer];
-        const buffers = [old.src.buffer, old.recs.buffer, old.lines.buffer].filter((b) => !kept.includes(b));
-        if (queryPort) queryPort.postMessage({ type: 'free', buffers });
-        else release(buffers);
-      }
-      indexes.set(m.doc, m);
-      const w = waiting;
-      waiting = [];
-      w.forEach(search);
+    case 'document/digest': {
+      const { index } = publishedIndexes.get(message.documentId)!;
+      parent.postMessage({ id: message.id, digest: hashRecords(index), records: index.recordCount, problems: index.problems.length });
       break;
     }
-    case 'search':
-      search(m);
-      break;
-    case 'digest': {
-      const { index: x } = indexes.get(m.doc)!;
-      const b = new Uint8Array(x.recs.buffer, 0, x.count * 32);
-      let h = 0x811c9dc5;
-      for (let i = 0; i < b.length; i++) h = Math.imul(h ^ b[i], 0x01000193);
-      port.postMessage({ id: m.id, digest: h >>> 0, records: x.count, problems: x.problems.length });
+    case 'index/publish': {
+      const previous = publishedIndexes.get(message.documentId)?.index;
+      if (previous) releaseIndex(previous, message.index);
+      publishedIndexes.set(message.documentId, message);
+      const searches = waitingSearches;
+      waitingSearches = [];
+      searches.forEach(searchFile);
       break;
     }
-    case 'wsIndex': {
-      files = [];
-      let records = 0;
-      for (const p of m.paths) {
-        const src = read(join(root, p));
-        const x = scan(src, p.endsWith('.json'), undefined, alloc, cancelled(m.id));
-        if (!x) {
-          files = [];
-          port.postMessage({ id: m.id, cancelled: true });
-          return;
-        }
-        x.lines = new Int32Array(0);
-        x.recs = x.recs.slice(0, x.count * 8);
-        records += x.count;
-        files.push({ path: p, index: x });
-      }
-      port.postMessage({ id: m.id, records });
+    case 'index/release':
+      releaseBuffers(message.buffers);
       break;
-    }
-    case 'wsSearch': {
-      const q = new Query(m.query), stop = cancelled(m.id);
-      const hits: Hit[] = [];
-      let total = 0;
-      for (const f of files) {
-        if (stop()) { port.postMessage({ id: m.id, cancelled: true }); return; }
-        const r = q.run(f.index, 200 - hits.length)!;
-        total += r.total;
-        for (const h of r.hits) hits.push({ ...h, file: f.path });
-      }
-      port.postMessage({ id: m.id, hits, total });
+    case 'search/file':
+      searchFile(message);
       break;
-    }
+    case 'workspace/index':
+      indexWorkspace(message.id, message.paths);
+      break;
+    case 'search/workspace':
+      searchWorkspace(message.id, message.query);
+      break;
   }
 }
 
-function build(doc: string, d: Doc): void {
-  const id = d.openId, version = d.version;
-  const t = performance.now();
-  const x = scan(d.src, d.json, d.lines, alloc, id ? cancelled(id) : undefined);
-  d.openId = 0;
-  if (!x) { port.postMessage({ id, cancelled: true }); return; }
-  const scanMs = performance.now() - t;
-  const m: Msg = { type: 'index', doc, version, index: x };
-  if (queryPort) queryPort.postMessage(m);
-  else handle(m);
-  if (id) port.postMessage({ id, records: x.count, scanMs });
+/**
+ * Scans a document and publishes the new index.
+ *
+ * @param requestId - The request to answer. Omit it when an edit caused the scan.
+ */
+function buildIndex(documentId: string, document: OpenDocument, requestId?: number): void {
+  const startTime = performance.now();
+  const index = scan(
+    document.source, document.isJson, document.lineStarts, allocate,
+    requestId === undefined ? undefined : isRequestCancelled(requestId),
+  );
+  if (!index) {
+    parent.postMessage({ id: requestId, cancelled: true });
+    return;
+  }
+  const scanMs = performance.now() - startTime;
+  const message: WorkerMessage = { type: 'index/publish', documentId, version: document.version, index };
+  if (peer) peer.postMessage(message);
+  else handleMessage(message);
+  if (requestId !== undefined) parent.postMessage({ id: requestId, records: index.recordCount, scanMs });
 }
 
-function search(m: Extract<Msg, { type: 'search' }>): void {
-  const r = indexes.get(m.doc);
-  if (!r || m.wait && r.version < m.version) { waiting.push(m); return; }
-  const res = new Query(m.query).run(r.index, 200, cancelled(m.id));
-  port.postMessage(res ? { id: m.id, version: r.version, ...res } : { id: m.id, cancelled: true });
+/** Makes the memory of a replaced index available again, except for buffers the new index uses. */
+function releaseIndex(previous: DocumentIndex, next: DocumentIndex): void {
+  const usedBuffers = [next.source.buffer, next.records.buffer, next.lineStarts.buffer];
+  const buffers = [previous.source.buffer, previous.records.buffer, previous.lineStarts.buffer]
+    .filter((buffer) => !usedBuffers.includes(buffer));
+  if (peer) peer.postMessage({ type: 'index/release', buffers });
+  else releaseBuffers(buffers);
 }
 
-function apply(d: Doc, c: Change): void {
-  const a = offset(d.src, d.lines, c.startLine, c.startChar), b = offset(d.src, d.lines, c.endLine, c.endChar);
-  const ins = Buffer.from(c.text);
-  const delta = ins.length - (b - a);
-  const src = new Uint8Array(alloc(d.src.length + delta), 0, d.src.length + delta);
-  src.set(d.src.subarray(0, a));
-  src.set(ins, a);
-  src.set(d.src.subarray(b), a + ins.length);
-  const added: number[] = [];
-  for (let i = 0; i < ins.length; i++) if (ins[i] === 10) added.push(a + i + 1);
-  const keep = c.startLine + 1, from = c.endLine + 1;
-  const count = keep + added.length + d.lines.length - from;
-  const lines = new Int32Array(alloc(count * 4), 0, count);
-  lines.set(d.lines.subarray(0, keep));
-  lines.set(added, keep);
-  for (let i = from, j = keep + added.length; i < d.lines.length; i++, j++) lines[j] = d.lines[i] + delta;
-  d.src = src;
-  d.lines = lines;
+function searchFile(message: SearchFileMessage): void {
+  const published = publishedIndexes.get(message.documentId);
+  if (!published || message.waitForVersion && published.version < message.version) {
+    waitingSearches.push(message);
+    return;
+  }
+  const { id } = message;
+  const result = new Query(message.query).run(published.index, MAX_HITS, isRequestCancelled(id));
+  parent.postMessage(result ? { id, version: published.version, ...result } : { id, cancelled: true });
 }
 
-function read(path: string): Uint8Array {
-  const fd = openSync(path, 'r');
+/** Applies a change to a copy of the text. A published index keeps using the old text. */
+function applyChange(document: OpenDocument, change: TextChange): void {
+  const { source, lineStarts } = document;
+  const start = toByteOffset(source, lineStarts, change.startLine, change.startCharacter);
+  const end = toByteOffset(source, lineStarts, change.endLine, change.endCharacter);
+  const inserted = Buffer.from(change.text);
+  const lengthChange = inserted.length - (end - start);
+
+  const newLength = source.length + lengthChange;
+  const newSource = new Uint8Array(allocate(newLength), 0, newLength);
+  newSource.set(source.subarray(0, start));
+  newSource.set(inserted, start);
+  newSource.set(source.subarray(end), start + inserted.length);
+
+  const insertedLineStarts: number[] = [];
+  inserted.forEach((byte, i) => {
+    if (byte === 10) insertedLineStarts.push(start + i + 1);
+  });
+  const linesBefore = change.startLine + 1, firstLineAfter = change.endLine + 1;
+  const lineCount = linesBefore + insertedLineStarts.length + lineStarts.length - firstLineAfter;
+  const newLineStarts = new Int32Array(allocate(lineCount * 4), 0, lineCount);
+  newLineStarts.set(lineStarts.subarray(0, linesBefore));
+  newLineStarts.set(insertedLineStarts, linesBefore);
+  for (let from = firstLineAfter, to = linesBefore + insertedLineStarts.length; from < lineStarts.length; from++, to++) {
+    newLineStarts[to] = lineStarts[from] + lengthChange;
+  }
+
+  document.source = newSource;
+  document.lineStarts = newLineStarts;
+}
+
+/** Returns the 32-bit FNV-1a hash of the records, to compare the results of both engines. */
+function hashRecords(index: DocumentIndex): number {
+  const bytes = new Uint8Array(index.records.buffer, 0, index.recordCount * 32);
+  let hash = 0x811c9dc5;
+  for (const byte of bytes) hash = Math.imul(hash ^ byte, 0x01000193);
+  return hash >>> 0;
+}
+
+function indexWorkspace(id: number, paths: string[]): void {
+  workspaceFiles = [];
+  let records = 0;
+  for (const path of paths) {
+    const index = scan(readWorkspaceFile(path), path.endsWith('.json'), undefined, allocate, isRequestCancelled(id));
+    if (!index) {
+      workspaceFiles = [];
+      parent.postMessage({ id, cancelled: true });
+      return;
+    }
+    // Keep only what a search needs.
+    index.lineStarts = new Int32Array(0);
+    index.records = index.records.slice(0, index.recordCount * 8);
+    records += index.recordCount;
+    workspaceFiles.push({ path, index });
+  }
+  parent.postMessage({ id, records });
+}
+
+function searchWorkspace(id: number, text: string): void {
+  const query = new Query(text), isCancelled = isRequestCancelled(id);
+  const hits: Hit[] = [];
+  let total = 0;
+  for (const { path, index } of workspaceFiles) {
+    if (isCancelled()) {
+      parent.postMessage({ id, cancelled: true });
+      return;
+    }
+    const result = query.run(index, MAX_HITS - hits.length)!;
+    total += result.total;
+    for (const hit of result.hits) hits.push({ ...hit, file: path });
+  }
+  parent.postMessage({ id, hits, total });
+}
+
+function readWorkspaceFile(path: string): Uint8Array {
+  const file = openSync(join(root, path), 'r');
   try {
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.size > 64 << 20) throw new Error('not a readable file');
-    const b = new Uint8Array(new ArrayBuffer(st.size));
-    readSync(fd, b);
-    return b;
+    const stats = fstatSync(file);
+    if (!stats.isFile() || stats.size > MAX_FILE_SIZE) throw new Error('not a readable file');
+    const source = new Uint8Array(stats.size);
+    readSync(file, source);
+    return source;
   } finally {
-    closeSync(fd);
+    closeSync(file);
   }
 }
 
-port.on('message', handle);
-port.postMessage({ id: 0 });
+parent.on('message', handleMessage);
+parent.postMessage({ id: 0 }); // Tells the client that this worker is ready.

@@ -1,4 +1,6 @@
-// Package query is the phase 0 matcher; ../../ts/query.ts is its port.
+// Package query parses a search query and finds the matching records in an index.
+//
+// It follows the same steps as ../../ts/query.ts.
 package query
 
 import (
@@ -11,33 +13,44 @@ import (
 )
 
 const (
-	segKey = iota
-	segIndex
-	segAny
-	segDeep
+	segKey   = iota // a key with this name
+	segIndex        // a list item by position, as in [0]
+	segAny          // any one key, written as *
+	segDeep         // any number of keys, including none, written as **
 )
 
+// seg is one part of a path.
 type seg struct {
 	typ  int
-	name string
-	n    int32
+	name string // set for segKey
+	n    int32  // set for segIndex
 }
 
+// Query is a parsed search query.
+//
+// The last part of a path matches any key that contains it. The other parts must
+// match a whole key. A query without capital letters ignores case.
 type Query struct {
-	segs              []seg
-	rooted, fold      bool
-	value, kind, name string
+	segs   []seg
+	rooted bool   // the path must begin at the top of a document
+	fold   bool   // ignore case
+	value  string // text that the value must contain
+	kind   string // Kubernetes kind to search in
+	name   string // name of the Kubernetes resource
 }
 
+// Hit is a key or list item that matches a query. Lines count from 0, and
+// columns are UTF-16 code units, as VS Code counts them.
 type Hit struct {
 	Path string `json:"path"`
 	Line int32  `json:"line"`
-	Char int32  `json:"char"`
-	End  int32  `json:"end"`
+	Char int32  `json:"startCharacter"`
+	End  int32  `json:"endCharacter"`
 	File string `json:"file,omitempty"`
 }
 
-// Parse covers the 0.1.0 rows that affect speed; it reports no errors.
+// Parse reads a query such as "spec.replicas" or "image: nginx". It accepts
+// unfinished input, because people see results while they type.
 func Parse(q string) Query {
 	var r Query
 	if strings.HasPrefix(q, "@") {
@@ -128,7 +141,8 @@ func (q *Query) contains(b []byte, s string) bool {
 	return false
 }
 
-// up matches segs[:s+1] against record e and its ancestors.
+// up compares the path up to and including segs[s] with record e and the records
+// above it.
 func (q *Query) up(x *scan.Index, e int32, s int) bool {
 	if s < 0 {
 		if !q.rooted {
@@ -189,7 +203,8 @@ func (q *Query) match(x *scan.Index, i int32) bool {
 	return q.value == "" || (r.Val == scan.ValScalar || r.Val == scan.ValBlock) && q.contains(x.Src[r.ValStart:r.ValEnd], q.value)
 }
 
-// resource reports whether the document starting at record d has the wanted kind and name.
+// resource reports whether the document at record d has the kind and name that
+// the query asks for.
 func (q *Query) resource(x *scan.Index, d int32) bool {
 	kind, name := false, q.name == ""
 	meta := int32(-1)
@@ -227,7 +242,8 @@ func unquote(x *scan.Index, r *scan.Record) []byte {
 	return b
 }
 
-// Run scans every record, counts all matches and returns the first limit hits.
+// Run returns the first matches, up to limit, and the total number of matches.
+// The total is -1 if the search was cancelled.
 func (q *Query) Run(x *scan.Index, limit int, cancel *atomic.Bool) (hits []Hit, total int) {
 	skip := false
 	for i := range x.Recs {
@@ -251,7 +267,7 @@ func (q *Query) Run(x *scan.Index, limit int, cancel *atomic.Bool) (hits []Hit, 
 
 func hit(x *scan.Index, i int32) Hit {
 	r := &x.Recs[i]
-	// The start of the line that holds the key, found by walking back.
+	// Walk back to the start of the line.
 	ls := r.KeyStart
 	for ls > 0 && x.Src[ls-1] != '\n' {
 		ls--
@@ -260,6 +276,7 @@ func hit(x *scan.Index, i int32) Hit {
 	return Hit{Path: path(x, i), Line: r.Line, Char: char, End: char + utf16Len(x.Src[r.KeyStart:r.KeyEnd])}
 }
 
+// utf16Len counts the UTF-16 code units needed for some UTF-8 text.
 func utf16Len(b []byte) int32 {
 	n := int32(0)
 	for _, c := range b {
@@ -273,6 +290,7 @@ func utf16Len(b []byte) int32 {
 	return n
 }
 
+// path writes the full path of a record, with quotes around keys that need them.
 func path(x *scan.Index, i int32) string {
 	var parts []string
 	for ; x.Recs[i].Kind != scan.KindDoc; i = x.Recs[i].Parent {
@@ -294,7 +312,7 @@ func path(x *scan.Index, i int32) string {
 	return b.String()
 }
 
-// Offset converts a line and UTF-16 column to a byte offset.
+// Offset converts a line and a UTF-16 column to a byte offset.
 func Offset(x *scan.Index, line, char int32) int32 {
 	p := x.Lines[line]
 	for char > 0 && int(p) < len(x.Src) {

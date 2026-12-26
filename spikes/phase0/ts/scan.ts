@@ -1,620 +1,946 @@
-// Line-by-line port of ../go/scan/scan.go. Both must produce identical records.
-// Records live in one Int32Array, 8 ints each, same layout as the Go struct.
-export const STRIDE = 8;
-export const PARENT = 0, KEY_START = 1, KEY_END = 2, VAL_START = 3, VAL_END = 4, LINE = 5, INDEX = 6, META = 7;
-// META = kind | val << 8 | flags << 16
-export const DOC = 0, KEY = 1, ITEM = 2;
-export const NULL = 0, SCALAR = 1, MAP = 2, SEQ = 3, BLOCK = 4, ALIAS = 5;
-export const QUOTED = 1, MERGE = 2;
+/**
+ * Turns YAML or JSON text into a flat list of records, one for each document, key and list item.
+ *
+ * This is the TypeScript half of the phase 0 comparison. It follows the same steps as
+ * `../go/scan/scan.go`, and `parity.ts` checks that both produce identical records.
+ *
+ * All records share one `Int32Array`. That avoids creating an object for every key and lets
+ * another worker thread read the result without copying it.
+ *
+ * To read a field, add its offset to the start of the record:
+ *
+ * ```ts
+ * const line = index.records[recordNumber * RECORD_SIZE + OFFSET_LINE];
+ * ```
+ *
+ * @module
+ */
 
-export interface Index {
-  src: Uint8Array;
-  recs: Int32Array; // may be longer than count * STRIDE
-  count: number;
-  lines: Int32Array;
-  problems: { pos: number; msg: string }[];
-  approx: boolean;
+/** Number of integers in one record. */
+export const RECORD_SIZE = 8;
+
+/** Record number of the parent, or -1 for a document. */
+export const OFFSET_PARENT = 0;
+/** Byte position where the key starts, without its quotes. */
+export const OFFSET_KEY_START = 1;
+/** Byte position after the key. */
+export const OFFSET_KEY_END = 2;
+/** Byte position where the value starts, including its quotes. */
+export const OFFSET_VALUE_START = 3;
+/** Byte position after the value. */
+export const OFFSET_VALUE_END = 4;
+/** Line of the key or list item, counted from 0. */
+export const OFFSET_LINE = 5;
+/** Position within the parent list, counted from 0, or -1 if this is not a list item. */
+export const OFFSET_ITEM_INDEX = 6;
+/** Three small numbers packed together: `recordKind | valueKind << 8 | flags << 16`. */
+export const OFFSET_META = 7;
+
+/** The record is a whole document. */
+export const KIND_DOCUMENT = 0;
+/** The record is a key in a mapping. */
+export const KIND_KEY = 1;
+/** The record is an item in a list. */
+export const KIND_ITEM = 2;
+
+/** There is no value, as in `key:`. */
+export const VALUE_NULL = 0;
+/** Plain or quoted text. */
+export const VALUE_SCALAR = 1;
+/** A mapping. JSON calls this an object. */
+export const VALUE_MAPPING = 2;
+/** A list. JSON calls this an array. */
+export const VALUE_SEQUENCE = 3;
+/** Multi-line text that starts with `|` or `>`. */
+export const VALUE_BLOCK_SCALAR = 4;
+/** A reference to an anchor, such as `*defaults`. */
+export const VALUE_ALIAS = 5;
+
+/** The key was written in quotes. */
+export const FLAG_QUOTED = 1;
+/** The key is the YAML merge key, `<<`. */
+export const FLAG_MERGE = 2;
+
+/** Something the scanner could not read. Scanning continues after a problem. */
+export interface Problem {
+  /** Byte position in the source. */
+  position: number;
+  message: string;
 }
 
-export type Alloc = (bytes: number) => ArrayBufferLike;
-export type Cancelled = () => boolean;
+/** The result of scanning one file. */
+export interface DocumentIndex {
+  /** The scanned text as UTF-8. Records point into it. */
+  source: Uint8Array;
+  /** Record storage. It can be longer than the records in use, so stop at `recordCount`. */
+  records: Int32Array;
+  recordCount: number;
+  /** Byte position of the start of each line. */
+  lineStarts: Int32Array;
+  /** The first 1,000 problems. */
+  problems: Problem[];
+  /** True if the text contains `{{ }}` templates, which are skipped without being understood. */
+  isApproximate: boolean;
+}
 
-/** At least n ints; uses all of a larger reused buffer, in whole records. */
-const records = (alloc: Alloc, n: number) => {
-  const b = alloc(n * 4);
-  return new Int32Array(b, 0, (b.byteLength >> 5) * STRIDE || n);
-};
+/**
+ * Returns a buffer of at least `byteLength` bytes.
+ *
+ * The buffer can be larger than requested and can contain old data.
+ */
+export type Allocate = (byteLength: number) => ArrayBufferLike;
 
-const NL = 10, CR = 13, TAB = 9, SP = 32, HASH = 35, DQ = 34, SQ = 39, DASH = 45, DOT = 46, COLON = 58;
-const LB = 91, RB = 93, LC = 123, RC = 125, COMMA = 44, STAR = 42, AMP = 38, BANG = 33, BSLASH = 92, SLASH = 47;
+/** Returns true once the caller no longer needs the result. */
+export type IsCancelled = () => boolean;
 
-export function lineStarts(src: Uint8Array, alloc: Alloc): Int32Array;
-export function lineStarts(src: Uint8Array, alloc: Alloc, cancelled: Cancelled): Int32Array | undefined;
-export function lineStarts(src: Uint8Array, alloc: Alloc, cancelled?: Cancelled): Int32Array | undefined {
-  let lines = records(alloc, Math.floor(src.length / 32) + 16);
-  lines[0] = 0; // reused buffers are not zeroed
-  let n = 1;
-  for (let p = 0; p < src.length; p++) {
-    if ((p & 0xfffff) === 0 && cancelled !== undefined && cancelled()) return undefined;
-    if (src[p] === NL) {
-      if (n === lines.length) {
-        const bigger = records(alloc, lines.length * 2);
-        bigger.set(lines);
-        lines = bigger;
+const NEWLINE = 10;
+const CARRIAGE_RETURN = 13;
+const TAB = 9;
+const SPACE = 32;
+const EXCLAMATION_MARK = 33;
+const DOUBLE_QUOTE = 34;
+const HASH = 35;
+const PERCENT = 37;
+const AMPERSAND = 38;
+const SINGLE_QUOTE = 39;
+const ASTERISK = 42;
+const COMMA = 44;
+const DASH = 45;
+const DOT = 46;
+const SLASH = 47;
+const COLON = 58;
+const LESS_THAN = 60;
+const GREATER_THAN = 62;
+const QUESTION_MARK = 63;
+const LEFT_BRACKET = 91;
+const BACKSLASH = 92;
+const RIGHT_BRACKET = 93;
+const LEFT_BRACE = 123;
+const PIPE = 124;
+const RIGHT_BRACE = 125;
+
+const MAX_PROBLEMS = 1000;
+
+// A frame describes a collection that is still open. Frames are stored as integers in an array,
+// like records, so that scanning does not create objects.
+const FRAME_SIZE = 5;
+
+// Fields of a block frame. Block collections are the ones that use indentation.
+const BLOCK_INDENT = 0;
+const BLOCK_IS_SEQUENCE = 1;
+/** Record that holds the collection. */
+const BLOCK_OWNER = 2;
+/** Record that receives the next value. */
+const BLOCK_CURRENT = 3;
+const BLOCK_ITEM_COUNT = 4;
+
+// Fields of a flow frame. Flow collections are the ones that use brackets, as all JSON does.
+const FLOW_OWNER = 0;
+const FLOW_CURRENT = 1;
+const FLOW_IS_SEQUENCE = 2;
+/** 1 after a colon, when the next node is a value. */
+const FLOW_EXPECTS_VALUE = 3;
+const FLOW_ITEM_COUNT = 4;
+
+const isBlank = (char: number): boolean => char === SPACE || char === TAB;
+
+/** Creates an array of at least `length` integers. Uses all of the buffer, in whole records. */
+function allocateIntegers(allocate: Allocate, length: number): Int32Array {
+  const buffer = allocate(length * 4);
+  return new Int32Array(buffer, 0, (buffer.byteLength >> 5) * RECORD_SIZE || length);
+}
+
+/**
+ * Finds the byte position of the start of every line.
+ *
+ * @returns The positions, or `undefined` if the work was cancelled.
+ */
+export function findLineStarts(source: Uint8Array, allocate: Allocate): Int32Array;
+export function findLineStarts(source: Uint8Array, allocate: Allocate, isCancelled: IsCancelled): Int32Array | undefined;
+export function findLineStarts(source: Uint8Array, allocate: Allocate, isCancelled?: IsCancelled): Int32Array | undefined {
+  let lineStarts = allocateIntegers(allocate, Math.floor(source.length / 32) + 16);
+  lineStarts[0] = 0; // Reused buffers are not cleared, so this must be written.
+  let count = 1;
+  for (let position = 0; position < source.length; position++) {
+    if ((position & 0xfffff) === 0 && isCancelled !== undefined && isCancelled()) return undefined;
+    if (source[position] === NEWLINE) {
+      if (count === lineStarts.length) {
+        const larger = allocateIntegers(allocate, lineStarts.length * 2);
+        larger.set(lineStarts);
+        lineStarts = larger;
       }
-      lines[n++] = p + 1;
+      lineStarts[count++] = position + 1;
     }
   }
-  return lines.subarray(0, n);
+  return lineStarts.subarray(0, count);
 }
 
-/** Returns undefined when cancelled. */
-export function scan(src: Uint8Array, json: boolean, lines: Int32Array | undefined, alloc: Alloc, cancelled?: Cancelled): Index | undefined {
-  const s = new Scanner(src, json, lines ?? lineStarts(src, alloc), alloc, cancelled);
-  s.run();
-  if (s.stopped) return undefined;
-  return { src, recs: s.recs, count: s.count, lines: s.lines, problems: s.problems, approx: s.approx };
+/**
+ * Scans a YAML or JSON file.
+ *
+ * Invalid input does not throw. The result contains everything that could be read, plus a list
+ * of problems.
+ *
+ * @param source - The text as UTF-8.
+ * @param isJson - True for JSON and JSON with comments. False for YAML.
+ * @param lineStarts - Line starts, if the caller already has them.
+ * @param allocate - Provides memory for the records.
+ * @param isCancelled - Checked regularly, so that a long scan can stop early.
+ * @returns The index, or `undefined` if the scan was cancelled.
+ */
+export function scan(
+  source: Uint8Array,
+  isJson: boolean,
+  lineStarts: Int32Array | undefined,
+  allocate: Allocate,
+  isCancelled?: IsCancelled,
+): DocumentIndex | undefined {
+  return new Scanner(source, isJson, lineStarts ?? findLineStarts(source, allocate), allocate, isCancelled).run();
 }
 
-const isWs = (c: number) => c === SP || c === TAB;
-
-// Block frames: indent, seq, owner, cur, count. Flow frames: owner, cur, seq, value, count.
-const F = 5;
-
+/**
+ * Holds the state of one scan.
+ *
+ * Methods that take `position` and `end` read the source from `position` up to, but not
+ * including, `end`. In block content, `end` is the end of the current line.
+ */
 class Scanner {
-  src: Uint8Array;
-  n: number;
-  json: boolean;
-  lines: Int32Array;
-  recs: Int32Array;
-  count = 0;
-  problems: { pos: number; msg: string }[] = [];
-  approx = false;
-  stopped = false;
-  private ln = 0;
-  private docOpen = false;
-  private lastEnd = 0;
-  private fr = new Int32Array(64 * F);
-  private top = -F; // offset of the top block frame
-  private fl = new Int32Array(64 * F);
-  private alloc: Alloc;
-  private cancelled: Cancelled | undefined;
+  private readonly source: Uint8Array;
+  private readonly isJson: boolean;
+  private readonly lineStarts: Int32Array;
+  private readonly allocate: Allocate;
+  private readonly isCancelled: IsCancelled | undefined;
 
-  constructor(src: Uint8Array, json: boolean, lines: Int32Array, alloc: Alloc, cancelled?: Cancelled) {
-    this.src = src;
-    this.n = src.length;
-    this.json = json;
-    this.lines = lines;
-    this.alloc = alloc;
-    this.cancelled = cancelled;
-    this.recs = records(alloc, (Math.floor(src.length / 36) + 16) * STRIDE);
+  private records: Int32Array;
+  private recordCount = 0;
+  private readonly problems: Problem[] = [];
+  private isApproximate = false;
+
+  private line = 0;
+  private isStopped = false;
+  private isDocumentOpen = false;
+  /** Byte position after the last token. Closing a collection uses it as the collection's end. */
+  private lastEnd = 0;
+  private blockFrames = new Int32Array(64 * FRAME_SIZE);
+  /** Start of the innermost block frame, or a negative number if there is none. */
+  private topFrame = -FRAME_SIZE;
+  private flowFrames = new Int32Array(64 * FRAME_SIZE);
+
+  constructor(
+    source: Uint8Array,
+    isJson: boolean,
+    lineStarts: Int32Array,
+    allocate: Allocate,
+    isCancelled: IsCancelled | undefined,
+  ) {
+    this.source = source;
+    this.isJson = isJson;
+    this.lineStarts = lineStarts;
+    this.allocate = allocate;
+    this.isCancelled = isCancelled;
+    // Real manifests have about one record for every 36 bytes. The array grows if that is too few.
+    this.records = allocateIntegers(allocate, (Math.floor(source.length / 36) + 16) * RECORD_SIZE);
   }
 
-  run(): void {
-    if (this.json) {
-      this.openDoc(0);
-      const p = this.skipFlow(this.bom());
-      if (p < this.n) this.flowNode(p);
-      this.closeDoc();
+  run(): DocumentIndex | undefined {
+    if (this.isJson) {
+      this.openDocument(0);
+      const position = this.skipFlowSpace(this.byteOrderMarkLength());
+      if (position < this.source.length) this.scanFlowValue(position);
+    } else {
+      while (this.line < this.lineStarts.length && !this.isStopped) {
+        if ((this.line & 1023) === 0 && this.shouldStop()) break;
+        this.scanBlockLine();
+      }
+    }
+    this.closeDocument();
+    if (this.isStopped) return undefined;
+    return {
+      source: this.source,
+      records: this.records,
+      recordCount: this.recordCount,
+      lineStarts: this.lineStarts,
+      problems: this.problems,
+      isApproximate: this.isApproximate,
+    };
+  }
+
+  private shouldStop(): boolean {
+    if (this.isCancelled !== undefined && this.isCancelled()) this.isStopped = true;
+    return this.isStopped;
+  }
+
+  private addProblem(position: number, message: string): void {
+    if (this.problems.length < MAX_PROBLEMS) this.problems.push({ position, message });
+  }
+
+  // Documents and block frames
+
+  private openDocument(position: number): void {
+    this.isDocumentOpen = true;
+    const document = this.addRecord(-1, position, position, -1, KIND_DOCUMENT);
+    this.topFrame = -FRAME_SIZE;
+    this.pushBlockFrame(-1, 0, document);
+    this.blockFrames[this.topFrame + BLOCK_CURRENT] = document;
+  }
+
+  private closeDocument(): void {
+    if (!this.isDocumentOpen) return;
+    while (this.topFrame >= 0) this.popBlockFrame();
+    this.isDocumentOpen = false;
+  }
+
+  private pushBlockFrame(indent: number, isSequence: number, owner: number): void {
+    this.topFrame += FRAME_SIZE;
+    if (this.topFrame === this.blockFrames.length) this.blockFrames = doubled(this.blockFrames);
+    const frames = this.blockFrames, top = this.topFrame;
+    frames[top + BLOCK_INDENT] = indent;
+    frames[top + BLOCK_IS_SEQUENCE] = isSequence;
+    frames[top + BLOCK_OWNER] = owner;
+    frames[top + BLOCK_CURRENT] = 0;
+    frames[top + BLOCK_ITEM_COUNT] = 0;
+  }
+
+  private popBlockFrame(): void {
+    const owner = this.blockFrames[this.topFrame + BLOCK_OWNER];
+    this.records[owner * RECORD_SIZE + OFFSET_VALUE_END] = this.lastEnd;
+    this.topFrame -= FRAME_SIZE;
+  }
+
+  /** Closes the collections that a key at column `indent` cannot belong to. */
+  private closeFramesForKey(indent: number): void {
+    while (
+      this.blockFrames[this.topFrame] > indent
+      || this.blockFrames[this.topFrame] === indent && this.blockFrames[this.topFrame + BLOCK_IS_SEQUENCE] !== 0
+    ) this.popBlockFrame();
+  }
+
+  // Lines and small pieces of text
+
+  private byteOrderMarkLength(): number {
+    const source = this.source;
+    return source.length >= 3 && source[0] === 0xef && source[1] === 0xbb && source[2] === 0xbf ? 3 : 0;
+  }
+
+  /** Returns the end of a line, without its line break. */
+  private endOfLine(line: number): number {
+    let end = this.source.length;
+    if (line + 1 < this.lineStarts.length) end = this.lineStarts[line + 1] - 1;
+    if (end > this.lineStarts[line] && this.source[end - 1] === CARRIAGE_RETURN) end--;
+    return end;
+  }
+
+  /** Moves to the line that contains `position`. */
+  private moveToLineOf(position: number): void {
+    const lineStarts = this.lineStarts;
+    while (this.line + 1 < lineStarts.length && lineStarts[this.line + 1] <= position) this.line++;
+  }
+
+  /** Moves to the line after the one that contains `position`. */
+  private moveToLineAfter(position: number): void {
+    this.moveToLineOf(position);
+    this.line++;
+  }
+
+  private skipBlanks(position: number, end: number): number {
+    const source = this.source;
+    while (position < end && isBlank(source[position])) position++;
+    return position;
+  }
+
+  /** Returns `end` without the blanks before it. */
+  private trimEnd(position: number, end: number): number {
+    const source = this.source;
+    while (end > position && isBlank(source[end - 1])) end--;
+    return end;
+  }
+
+  /** Checks for a document marker, which is `---` or `...` followed by white space. */
+  private isDocumentMarker(position: number, char: number): boolean {
+    const source = this.source;
+    if (
+      position + 3 > source.length
+      || source[position] !== char || source[position + 1] !== char || source[position + 2] !== char
+    ) return false;
+    if (position + 3 === source.length) return true;
+    const next = source[position + 3];
+    return next === SPACE || next === TAB || next === NEWLINE || next === CARRIAGE_RETURN;
+  }
+
+  private isTemplateStart(position: number): boolean {
+    const source = this.source;
+    return position + 1 < source.length && source[position] === LEFT_BRACE && source[position + 1] === LEFT_BRACE;
+  }
+
+  /** Returns the position after the `}}` that closes the template at `position`. */
+  private findTemplateEnd(position: number): number {
+    const source = this.source;
+    this.isApproximate = true;
+    for (let next = position + 2; next + 1 < source.length; next++) {
+      if (source[next] === RIGHT_BRACE && source[next + 1] === RIGHT_BRACE) return next + 2;
+      if (source[next] === NEWLINE && this.isDocumentMarker(next + 1, DASH)) break;
+    }
+    this.addProblem(position, 'unclosed template');
+    return position + 2;
+  }
+
+  /** Checks whether a marker such as `-`, `?` or `:` is followed by a blank or the end of the line. */
+  private isIndicator(position: number, end: number): boolean {
+    return position + 1 === end || isBlank(this.source[position + 1]);
+  }
+
+  /**
+   * Skips anchors and tags, such as `&name` and `!!str`.
+   *
+   * @returns The position of the content, or `end` if nothing follows on this line.
+   */
+  private skipProperties(position: number, end: number): number {
+    const source = this.source;
+    while (source[position] === AMPERSAND || source[position] === EXCLAMATION_MARK) {
+      while (position < end && !isBlank(source[position])) position++;
+      position = this.skipBlanks(position, end);
+      if (position >= end || source[position] === HASH) return end;
+    }
+    return position;
+  }
+
+  // Block content
+
+  private scanBlockLine(): void {
+    const source = this.source;
+    const start = this.line === 0 ? this.byteOrderMarkLength() : this.lineStarts[this.line];
+    const end = this.endOfLine(this.line);
+    let position = start;
+    while (position < end && source[position] === SPACE) position++;
+    const indent = position - start;
+    position = this.skipBlanks(position, end);
+    if (position >= end || source[position] === HASH) {
+      this.line++;
       return;
     }
-    const total = this.lines.length;
-    while (this.ln < total && !this.stopped) {
-      if ((this.ln & 1023) === 0 && this.isCancelled()) break;
-      this.blockLine();
-    }
-    this.closeDoc();
-  }
-
-  private isCancelled(): boolean {
-    if (this.cancelled !== undefined && this.cancelled()) this.stopped = true;
-    return this.stopped;
-  }
-
-  private bom(): number {
-    const s = this.src;
-    return this.n >= 3 && s[0] === 0xef && s[1] === 0xbb && s[2] === 0xbf ? 3 : 0;
-  }
-
-  private problem(pos: number, msg: string): void {
-    if (this.problems.length < 1000) this.problems.push({ pos, msg });
-  }
-
-  private pushFrame(indent: number, seq: number, owner: number): void {
-    this.top += F;
-    if (this.top === this.fr.length) {
-      const b = new Int32Array(this.fr.length * 2);
-      b.set(this.fr);
-      this.fr = b;
-    }
-    const f = this.fr, t = this.top;
-    f[t] = indent; f[t + 1] = seq; f[t + 2] = owner; f[t + 3] = 0; f[t + 4] = 0;
-  }
-
-  private openDoc(p: number): void {
-    this.docOpen = true;
-    const d = this.count;
-    this.rec(-1, p, p, -1, DOC);
-    this.lastEnd = p;
-    this.top = -F;
-    this.pushFrame(-1, 0, d);
-    this.fr[this.top + 3] = d;
-  }
-
-  private closeDoc(): void {
-    if (!this.docOpen) return;
-    while (this.top >= 0) this.pop();
-    this.docOpen = false;
-  }
-
-  private pop(): void {
-    this.recs[this.fr[this.top + 2] * STRIDE + VAL_END] = this.lastEnd;
-    this.top -= F;
-  }
-
-  private lineEnd(l: number): number {
-    let e = this.n;
-    if (l + 1 < this.lines.length) e = this.lines[l + 1] - 1;
-    if (e > this.lines[l] && this.src[e - 1] === CR) e--;
-    return e;
-  }
-
-  private skipWs(p: number, e: number): number {
-    const s = this.src;
-    while (p < e && isWs(s[p])) p++;
-    return p;
-  }
-
-  private trim(p: number, e: number): number {
-    const s = this.src;
-    while (e > p && isWs(s[e - 1])) e--;
-    return e;
-  }
-
-  private marker(p: number, c: number): boolean {
-    const s = this.src;
-    if (p + 3 > this.n || s[p] !== c || s[p + 1] !== c || s[p + 2] !== c) return false;
-    if (p + 3 === this.n) return true;
-    const d = s[p + 3];
-    return d === SP || d === TAB || d === NL || d === CR;
-  }
-
-  private lineAfter(p: number): void {
-    this.lineOf(p);
-    this.ln++;
-  }
-
-  private lineOf(p: number): void {
-    const l = this.lines;
-    while (this.ln + 1 < l.length && l[this.ln + 1] <= p) this.ln++;
-  }
-
-  private templ(p: number): boolean {
-    return p + 1 < this.n && this.src[p] === LC && this.src[p + 1] === LC;
-  }
-
-  private templEnd(p: number): number {
-    const s = this.src;
-    this.approx = true;
-    for (let q = p + 2; q + 1 < this.n; q++) {
-      if (s[q] === RC && s[q + 1] === RC) return q + 2;
-      if (s[q] === NL && this.marker(q + 1, DASH)) break;
-    }
-    this.problem(p, 'unclosed template');
-    return p + 2;
-  }
-
-  private blockLine(): void {
-    const s = this.src;
-    let start = this.lines[this.ln];
-    if (this.ln === 0) start = this.bom();
-    const e = this.lineEnd(this.ln);
-    let p = start;
-    while (p < e && s[p] === SP) p++;
-    const col = p - start;
-    p = this.skipWs(p, e);
-    if (p >= e || s[p] === HASH) { this.ln++; return; }
-    const c = s[p];
-    if (col === 0) {
-      if (c === DASH && this.marker(p, DASH)) {
-        this.closeDoc();
-        this.openDoc(p);
-        p = this.skipWs(p + 3, e);
-        if (p >= e || s[p] === HASH) { this.ln++; return; }
-        this.node(p, e, p - start);
+    const char = source[position];
+    if (indent === 0) {
+      if (char === DASH && this.isDocumentMarker(position, DASH)) {
+        this.closeDocument();
+        this.openDocument(position);
+        position = this.skipBlanks(position + 3, end);
+        if (position >= end || source[position] === HASH) this.line++;
+        else this.scanBlockNode(position, end, position - start);
         return;
       }
-      if (c === DOT && this.marker(p, DOT)) { this.closeDoc(); this.ln++; return; }
-      if (c === 37 && !this.docOpen) { this.ln++; return; }
-    }
-    if (!this.docOpen) this.openDoc(p);
-    if (c === LC && this.templ(p)) {
-      const q = this.templEnd(p);
-      const l = this.ln;
-      this.lineOf(q - 1);
-      const le = this.lineEnd(this.ln);
-      if (this.skipWs(q, le) >= le) { this.ln++; return; }
-      this.ln = l;
-    }
-    this.node(p, e, col);
-  }
-
-  private node(p: number, e: number, col: number): void {
-    const s = this.src;
-    const start = p - col;
-    for (;;) {
-      const c = s[p];
-      if (c === DASH && (p + 1 === e || isWs(s[p + 1]))) {
-        this.addItem(col, p);
-        p = this.skipWs(p + 1, e);
-        if (p >= e || s[p] === HASH) { this.ln++; return; }
-        col = p - start;
-        continue;
-      }
-      if (c === 63 && (p + 1 === e || isWs(s[p + 1]))) {
-        p = this.skipWs(p + 1, e);
-        if (p >= e) { this.problem(p, 'unsupported complex key'); this.ln++; return; }
-        let q = this.plainEnd(p, e);
-        let fl = 0, ks = p, ke = this.trim(p, q);
-        if (s[p] === DQ || s[p] === SQ) {
-          q = this.quoteEnd(p);
-          ks = p + 1; ke = q - 1; fl = QUOTED;
-        }
-        this.addKey(col, ks, ke, fl);
-        this.lastEnd = q;
-        this.lineAfter(q - 1);
+      if (char === DOT && this.isDocumentMarker(position, DOT)) {
+        this.closeDocument();
+        this.line++;
         return;
       }
-      if (c === COLON && (p + 1 === e || isWs(s[p + 1]))) {
-        while (this.fr[this.top] > col || this.fr[this.top] === col && this.fr[this.top + 1] !== 0) this.pop();
-        if (this.fr[this.top] === col) { this.value(this.skipWs(p + 1, e), e, col); return; }
+      // A directive such as `%YAML 1.2` belongs to the document that follows it.
+      if (char === PERCENT && !this.isDocumentOpen) {
+        this.line++;
+        return;
       }
-      break;
     }
-    while (s[p] === AMP || s[p] === BANG) {
-      while (p < e && !isWs(s[p])) p++;
-      p = this.skipWs(p, e);
-      if (p >= e || s[p] === HASH) { this.ln++; return; }
+    if (!this.isDocumentOpen) this.openDocument(position);
+    if (char === LEFT_BRACE && this.isTemplateStart(position)) {
+      // Skip lines that contain only a template, such as `{{- if .Values.enabled }}`.
+      const templateEnd = this.findTemplateEnd(position);
+      const firstLine = this.line;
+      this.moveToLineOf(templateEnd - 1);
+      const lastLineEnd = this.endOfLine(this.line);
+      if (this.skipBlanks(templateEnd, lastLineEnd) >= lastLineEnd) {
+        this.line++;
+        return;
+      }
+      this.line = firstLine;
     }
-    const c = s[p];
-    if (c === DQ || c === SQ) {
-      const q = this.quoteEnd(p);
-      if (q <= e) {
-        const a = this.skipWs(q, e);
-        if (a < e && s[a] === COLON && (a + 1 === e || isWs(s[a + 1]))) {
-          this.addKey(col, p + 1, q - 1, QUOTED);
-          this.value(this.skipWs(a + 1, e), e, col);
+    this.scanBlockNode(position, end, indent);
+  }
+
+  /** Scans the list items, key or value that starts at column `indent` of the current line. */
+  private scanBlockNode(position: number, end: number, indent: number): void {
+    const source = this.source;
+    const lineStart = position - indent;
+    // One line can open several lists, as in `- - name: web`.
+    while (source[position] === DASH && this.isIndicator(position, end)) {
+      this.addItem(indent, position);
+      position = this.skipBlanks(position + 1, end);
+      if (position >= end || source[position] === HASH) {
+        this.line++;
+        return;
+      }
+      indent = position - lineStart;
+    }
+    if (source[position] === QUESTION_MARK && this.isIndicator(position, end)) {
+      this.scanExplicitKey(position, end, indent);
+      return;
+    }
+    if (source[position] === COLON && this.isIndicator(position, end)) {
+      // This is the value of an explicit key.
+      this.closeFramesForKey(indent);
+      if (this.blockFrames[this.topFrame] === indent) {
+        this.scanBlockValue(this.skipBlanks(position + 1, end), end, indent);
+        return;
+      }
+    }
+    position = this.skipProperties(position, end);
+    if (position >= end) {
+      this.line++;
+      return;
+    }
+    const char = source[position];
+    if (char === DOUBLE_QUOTE || char === SINGLE_QUOTE) {
+      const quoteEnd = this.findQuoteEnd(position);
+      if (quoteEnd <= end) {
+        const colon = this.skipBlanks(quoteEnd, end);
+        if (colon < end && source[colon] === COLON && this.isIndicator(colon, end)) {
+          this.addKey(indent, position + 1, quoteEnd - 1, FLAG_QUOTED);
+          this.scanBlockValue(this.skipBlanks(colon + 1, end), end, indent);
           return;
         }
       }
-      this.setVal(p, q, SCALAR);
-      this.lineAfter(q - 1);
+      this.setValue(position, quoteEnd, VALUE_SCALAR);
+      this.moveToLineAfter(quoteEnd - 1);
       return;
     }
-    if (c === 124 || c === 62) { this.blockScalar(p, this.fr[this.top]); return; }
-    if ((c === LC || c === LB) && !this.templ(p)) {
-      const q = this.flowNode(p);
-      this.lineAfter(q - 1);
+    const isCollection = (char === LEFT_BRACE || char === LEFT_BRACKET) && !this.isTemplateStart(position);
+    if (isCollection || char === PIPE || char === GREATER_THAN) {
+      // There is no key, so this is the value of a list item, a document or an earlier key.
+      this.scanBlockValue(position, end, this.blockFrames[this.topFrame]);
       return;
     }
-    const q = this.plainEnd(p, e);
-    if (q < e && s[q] === COLON) {
-      this.addKey(col, p, this.trim(p, q), 0);
-      this.value(this.skipWs(q + 1, e), e, col);
-      return;
-    }
-    this.plain(p, this.trim(p, q), this.fr[this.top]);
-  }
-
-  private plainEnd(p: number, e: number): number {
-    const s = this.src;
-    for (let j = p; j < e; j++) {
-      const c = s[j];
-      if (c === COLON) {
-        if (j + 1 === e || isWs(s[j + 1])) return j;
-      } else if (c === HASH) {
-        if (j > p && isWs(s[j - 1])) return j;
-      } else if (c === LC && this.templ(j)) {
-        j = this.templEnd(j) - 1;
-      }
-    }
-    return e;
-  }
-
-  private value(p: number, e: number, indent: number): void {
-    const s = this.src;
-    if (p >= e || s[p] === HASH) { this.ln++; return; }
-    while (s[p] === AMP || s[p] === BANG) {
-      while (p < e && !isWs(s[p])) p++;
-      p = this.skipWs(p, e);
-      if (p >= e || s[p] === HASH) { this.ln++; return; }
-    }
-    const c = s[p];
-    if (c === DQ || c === SQ) {
-      const q = this.quoteEnd(p);
-      this.setVal(p, q, SCALAR);
-      this.lineAfter(q - 1);
-    } else if (c === 124 || c === 62) {
-      this.blockScalar(p, indent);
-    } else if ((c === LC || c === LB) && !this.templ(p)) {
-      const q = this.flowNode(p);
-      this.lineAfter(q - 1);
+    const textEnd = this.findPlainEnd(position, end);
+    if (textEnd < end && source[textEnd] === COLON) {
+      this.addKey(indent, position, this.trimEnd(position, textEnd), 0);
+      this.scanBlockValue(this.skipBlanks(textEnd + 1, end), end, indent);
     } else {
-      let q = p;
-      while (q < e && !(s[q] === HASH && isWs(s[q - 1]))) {
-        if (s[q] === LC && this.templ(q)) q = this.templEnd(q) - 1;
-        q++;
-      }
-      this.plain(p, this.trim(p, q), indent);
+      this.scanPlainScalar(position, this.trimEnd(position, textEnd), this.blockFrames[this.topFrame]);
     }
   }
 
-  private plain(p: number, end: number, indent: number): void {
-    const s = this.src;
-    const val = s[p] === STAR ? ALIAS : SCALAR;
-    this.lineOf(end - 1);
-    for (this.ln++; this.ln < this.lines.length; this.ln++) {
-      const start = this.lines[this.ln];
-      const e = this.lineEnd(this.ln);
-      let q = start;
-      while (q < e && s[q] === SP) q++;
-      if (q - start <= indent && q < e) break;
-      q = this.skipWs(q, e);
-      if (q >= e) continue;
-      if (s[q] === HASH || this.templ(q) || indent < 0 && (this.marker(start, DASH) || this.marker(start, DOT))) break;
-      const t = this.plainEnd(q, e);
-      if (t < e && s[t] === COLON) { this.problem(q, 'mapping inside a scalar'); break; }
-      end = this.trim(q, t);
-      if (t < e) { this.ln++; break; }
-    }
-    this.setVal(p, end, val);
-  }
-
-  private blockScalar(p: number, indent: number): void {
-    const s = this.src;
-    let end = this.lineEnd(this.ln);
-    for (this.ln++; this.ln < this.lines.length; this.ln++) {
-      const start = this.lines[this.ln];
-      const e = this.lineEnd(this.ln);
-      let q = start;
-      while (q < e && q - start <= indent && s[q] === SP) q++;
-      if (q - start <= indent) {
-        q = this.skipWs(q, e);
-        if (q < e && !this.templ(q)) break;
-        if (q < e) this.approx = true;
-        continue;
-      }
-      if (indent < 0 && (this.marker(start, DASH) || this.marker(start, DOT))) break;
-      end = e;
-    }
-    this.setVal(p, end, BLOCK);
-  }
-
-  private quoteEnd(p: number): number {
-    const s = this.src, c = s[p], n = this.n;
-    for (let q = p + 1; q < n; q++) {
-      const d = s[q];
-      if (d === c) {
-        if (c === SQ && q + 1 < n && s[q + 1] === SQ) { q++; continue; }
-        return q + 1;
-      }
-      if (d === BSLASH && c === DQ) q++;
-      else if (d === NL && !this.json && this.marker(q + 1, DASH)) return this.unclosedQuote(p);
-    }
-    return this.unclosedQuote(p);
-  }
-
-  private unclosedQuote(p: number): number {
-    this.problem(p, 'unclosed quote');
-    const i = this.src.indexOf(NL, p);
-    return i < 0 ? this.n : i;
-  }
-
-  private setVal(p: number, e: number, val: number): void {
-    const r = this.fr[this.top + 3] * STRIDE, x = this.recs;
-    if ((x[r + META] >> 8 & 255) !== NULL) {
-      this.problem(p, 'second value');
-      this.lastEnd = e;
+  /** Scans a key written as `? key`. Its value follows on a line that starts with a colon. */
+  private scanExplicitKey(position: number, end: number, indent: number): void {
+    position = this.skipBlanks(position + 1, end);
+    if (position >= end) {
+      this.addProblem(position, 'unsupported complex key');
+      this.line++;
       return;
     }
-    x[r + VAL_START] = p; x[r + VAL_END] = e; x[r + META] |= val << 8;
-    this.lastEnd = e;
-  }
-
-  private setKind(r: number, val: number): void {
-    this.recs[r + META] = this.recs[r + META] & ~0xff00 | val << 8;
-  }
-
-  private open(owner: number, p: number, val: number): void {
-    const r = owner * STRIDE;
-    const old = this.recs[r + META] >> 8 & 255;
-    if (old !== NULL && old !== val) this.problem(p, 'second value');
-    this.setKind(r, val);
-    this.recs[r + VAL_START] = p;
-  }
-
-  private addKey(col: number, ks: number, ke: number, flags: number): void {
-    while (this.fr[this.top] > col || this.fr[this.top] === col && this.fr[this.top + 1] !== 0) this.pop();
-    if (this.fr[this.top] < col) {
-      const cur = this.fr[this.top + 3];
-      this.open(cur, ks, MAP);
-      this.pushFrame(col, 0, cur);
+    const char = this.source[position];
+    let textEnd: number;
+    if (char === DOUBLE_QUOTE || char === SINGLE_QUOTE) {
+      textEnd = this.findQuoteEnd(position);
+      this.addKey(indent, position + 1, textEnd - 1, FLAG_QUOTED);
+    } else {
+      textEnd = this.findPlainEnd(position, end);
+      this.addKey(indent, position, this.trimEnd(position, textEnd), 0);
     }
-    const i = this.rec(this.fr[this.top + 2], ks, ke, -1, KEY | flags << 16);
-    this.fr[this.top + 3] = i;
+    this.lastEnd = textEnd;
+    this.moveToLineAfter(textEnd - 1);
   }
 
-  private addItem(col: number, p: number): void {
-    while (this.fr[this.top] > col) this.pop();
-    if (this.fr[this.top] < col || this.fr[this.top + 1] === 0) {
-      const cur = this.fr[this.top + 3];
-      this.open(cur, p, SEQ);
-      this.pushFrame(col, 1, cur);
+  /**
+   * Scans a value and moves to the line after it.
+   *
+   * @param indent - Column of the parent. Further lines of the value must be indented more.
+   */
+  private scanBlockValue(position: number, end: number, indent: number): void {
+    const source = this.source;
+    if (position < end && source[position] !== HASH) position = this.skipProperties(position, end);
+    if (position >= end || source[position] === HASH) {
+      this.line++;
+      return;
     }
-    const t = this.top;
-    const i = this.rec(this.fr[t + 2], p, p, this.fr[t + 4], ITEM);
-    this.fr[t + 3] = i;
-    this.fr[t + 4]++;
-  }
-
-  private rec(parent: number, ks: number, ke: number, index: number, meta: number): number {
-    if (ke - ks === 2 && this.src[ks] === 60 && this.src[ks + 1] === 60) meta |= MERGE << 16;
-    const r = this.count * STRIDE;
-    if (r === this.recs.length) {
-      const b = records(this.alloc, this.recs.length * 2);
-      b.set(this.recs);
-      this.recs = b;
-    }
-    const x = this.recs;
-    x[r] = parent; x[r + 1] = ks; x[r + 2] = ke; x[r + 3] = ke; x[r + 4] = ke; x[r + 5] = this.ln; x[r + 6] = index; x[r + 7] = meta;
-    this.lastEnd = ke;
-    return this.count++;
-  }
-
-  private skipFlow(p: number): number {
-    const s = this.src, n = this.n, json = this.json;
-    while (p < n) {
-      const c = s[p];
-      if (c === SP || c === TAB || c === CR) p++;
-      else if (c === NL) {
-        p++;
-        if (!json && this.marker(p, DASH)) return n;
-      } else if (c === HASH && !json || c === SLASH && json && p + 1 < n && s[p + 1] === SLASH) {
-        const i = s.indexOf(NL, p);
-        if (i < 0) return n;
-        p = i;
-      } else if (c === SLASH && json && p + 1 < n && s[p + 1] === STAR) {
-        let i = p + 2;
-        while (i + 1 < n && !(s[i] === STAR && s[i + 1] === SLASH)) i++;
-        if (i + 1 >= n) return n;
-        p = i + 2;
-      } else return p;
-    }
-    return p;
-  }
-
-  private flowNode(p: number): number {
-    const s = this.src, json = this.json;
-    let end = p;
-    const c0 = s[p];
-    if (c0 !== LC && c0 !== LB) {
-      const q = this.flowScalar(p);
-      this.setVal(p, q, SCALAR);
-      return q;
-    }
-    let t = this.openFlow(-F, this.fr[this.top + 3], p);
-    p++;
-    for (let steps = 0; ; steps++) {
-      if ((steps & 4095) === 0 && this.isCancelled()) return this.n;
-      const prev = p;
-      p = this.skipFlow(p);
-      if (p >= this.n) {
-        this.problem(end, 'unclosed flow collection');
-        for (let i = t; i >= 0; i -= F) this.recs[this.fl[i] * STRIDE + VAL_END] = end;
-        this.lastEnd = end;
-        return Math.max(end, prev);
+    const char = source[position];
+    if (char === DOUBLE_QUOTE || char === SINGLE_QUOTE) {
+      const quoteEnd = this.findQuoteEnd(position);
+      this.setValue(position, quoteEnd, VALUE_SCALAR);
+      this.moveToLineAfter(quoteEnd - 1);
+    } else if (char === PIPE || char === GREATER_THAN) {
+      this.scanBlockScalar(position, indent);
+    } else if ((char === LEFT_BRACE || char === LEFT_BRACKET) && !this.isTemplateStart(position)) {
+      this.moveToLineAfter(this.scanFlowValue(position) - 1);
+    } else {
+      // YAML does not allow ": " here. Keep it as part of the text.
+      let textEnd = position;
+      while (textEnd < end && !(source[textEnd] === HASH && isBlank(source[textEnd - 1]))) {
+        if (source[textEnd] === LEFT_BRACE && this.isTemplateStart(textEnd)) textEnd = this.findTemplateEnd(textEnd) - 1;
+        textEnd++;
       }
-      const fl = this.fl;
-      const c = s[p];
-      if (c === COMMA) { fl[t + 1] = -1; fl[t + 3] = 0; p++; continue; }
-      if (c === RB || c === RC) {
-        p++;
-        end = p;
-        this.recs[fl[t] * STRIDE + VAL_END] = p;
-        this.lastEnd = p;
-        t -= F;
-        if (t < 0) return p;
-        continue;
+      this.scanPlainScalar(position, this.trimEnd(position, textEnd), indent);
+    }
+  }
+
+  /** Returns where unquoted text ends: at a colon, a comment or `end`. */
+  private findPlainEnd(position: number, end: number): number {
+    const source = this.source;
+    for (let next = position; next < end; next++) {
+      const char = source[next];
+      if (char === COLON) {
+        if (this.isIndicator(next, end)) return next;
+      } else if (char === HASH) {
+        if (next > position && isBlank(source[next - 1])) return next;
+      } else if (char === LEFT_BRACE && this.isTemplateStart(next)) {
+        next = this.findTemplateEnd(next) - 1;
       }
-      if (c === COLON) { p++; fl[t + 3] = 1; continue; }
-      if (c === AMP || c === BANG) {
-        while (p < this.n && !isWs(s[p]) && s[p] !== NL && s[p] !== COMMA) p++;
-        continue;
+    }
+    return end;
+  }
+
+  /** Stores unquoted text and any further lines that belong to it. */
+  private scanPlainScalar(position: number, textEnd: number, indent: number): void {
+    const source = this.source;
+    this.moveToLineOf(textEnd - 1);
+    for (this.line++; this.line < this.lineStarts.length; this.line++) {
+      const start = this.lineStarts[this.line];
+      const end = this.endOfLine(this.line);
+      let next = start;
+      while (next < end && source[next] === SPACE) next++;
+      if (next - start <= indent && next < end) break;
+      next = this.skipBlanks(next, end);
+      if (next >= end) continue;
+      if (source[next] === HASH || this.isTemplateStart(next)) break;
+      if (indent < 0 && (this.isDocumentMarker(start, DASH) || this.isDocumentMarker(start, DOT))) break;
+      const nextEnd = this.findPlainEnd(next, end);
+      if (nextEnd < end && source[nextEnd] === COLON) {
+        // Read the line as a key, so that one mistake does not hide what follows.
+        this.addProblem(next, 'mapping inside a scalar');
+        break;
       }
-      this.lineOf(p);
-      const open = (c === LC || c === LB) && (json || !this.templ(p));
-      const seq = fl[t + 2] !== 0, value = fl[t + 3] !== 0;
-      if (seq && !value) fl[t + 1] = this.rec(fl[t], p, p, fl[t + 4]++, ITEM);
-      if (open) {
-        if (fl[t + 1] < 0) {
-          this.problem(p, 'unsupported complex key');
-          fl[t + 1] = this.rec(fl[t], p, p, -1, KEY);
+      textEnd = this.trimEnd(next, nextEnd);
+      if (nextEnd < end) {
+        // A comment ends the text.
+        this.line++;
+        break;
+      }
+    }
+    this.setValue(position, textEnd, source[position] === ASTERISK ? VALUE_ALIAS : VALUE_SCALAR);
+  }
+
+  /** Stores multi-line text that starts with `|` or `>`. Nothing inside it is read as a key. */
+  private scanBlockScalar(position: number, indent: number): void {
+    const source = this.source;
+    let textEnd = this.endOfLine(this.line);
+    for (this.line++; this.line < this.lineStarts.length; this.line++) {
+      const start = this.lineStarts[this.line];
+      const end = this.endOfLine(this.line);
+      let next = start;
+      while (next < end && next - start <= indent && source[next] === SPACE) next++;
+      if (next - start <= indent) {
+        // With less indentation, only blank lines and template lines are part of the text.
+        next = this.skipBlanks(next, end);
+        if (next < end) {
+          if (!this.isTemplateStart(next)) break;
+          this.isApproximate = true;
         }
-        t = this.openFlow(t, fl[t + 1], p);
-        p++;
-        end = p;
         continue;
       }
-      const q = this.flowScalar(p);
-      let ks = p, ke = q, flags = 0;
-      if ((c === DQ || c === SQ) && q > p + 1) { ks = p + 1; ke = q - 1; flags = QUOTED; }
-      if (seq && !value && !json) {
-        const a = this.skipFlow(q);
-        if (a < this.n && s[a] === COLON) {
-          const item = fl[t + 1];
-          this.setKind(item * STRIDE, MAP);
-          this.recs[item * STRIDE + VAL_START] = p;
-          fl[t + 1] = this.rec(item, ks, ke, -1, KEY | flags << 16);
-          p = end = q;
+      if (indent < 0 && (this.isDocumentMarker(start, DASH) || this.isDocumentMarker(start, DOT))) break;
+      textEnd = end;
+    }
+    this.setValue(position, textEnd, VALUE_BLOCK_SCALAR);
+  }
+
+  /** Returns the position after the closing quote. */
+  private findQuoteEnd(position: number): number {
+    const source = this.source, quote = source[position], length = source.length;
+    for (let next = position + 1; next < length; next++) {
+      const char = source[next];
+      if (char === quote) {
+        // Two single quotes in a row stand for one.
+        if (quote === SINGLE_QUOTE && next + 1 < length && source[next + 1] === SINGLE_QUOTE) {
+          next++;
+          continue;
+        }
+        return next + 1;
+      }
+      if (char === BACKSLASH && quote === DOUBLE_QUOTE) next++;
+      else if (char === NEWLINE && !this.isJson && this.isDocumentMarker(next + 1, DASH)) break;
+    }
+    // End the text at the line break, so that the following lines can still be read.
+    this.addProblem(position, 'unclosed quote');
+    const newline = source.indexOf(NEWLINE, position);
+    return newline < 0 ? length : newline;
+  }
+
+  // Records
+
+  /** Adds a record and returns its number. */
+  private addRecord(parent: number, keyStart: number, keyEnd: number, itemIndex: number, meta: number): number {
+    if (keyEnd - keyStart === 2 && this.source[keyStart] === LESS_THAN && this.source[keyStart + 1] === LESS_THAN) {
+      meta |= FLAG_MERGE << 16;
+    }
+    const start = this.recordCount * RECORD_SIZE;
+    if (start === this.records.length) {
+      const larger = allocateIntegers(this.allocate, this.records.length * 2);
+      larger.set(this.records);
+      this.records = larger;
+    }
+    const records = this.records;
+    records[start + OFFSET_PARENT] = parent;
+    records[start + OFFSET_KEY_START] = keyStart;
+    records[start + OFFSET_KEY_END] = keyEnd;
+    records[start + OFFSET_VALUE_START] = keyEnd;
+    records[start + OFFSET_VALUE_END] = keyEnd;
+    records[start + OFFSET_LINE] = this.line;
+    records[start + OFFSET_ITEM_INDEX] = itemIndex;
+    records[start + OFFSET_META] = meta;
+    this.lastEnd = keyEnd;
+    return this.recordCount++;
+  }
+
+  private addKey(indent: number, keyStart: number, keyEnd: number, flags: number): void {
+    this.closeFramesForKey(indent);
+    if (this.blockFrames[this.topFrame] < indent) {
+      const owner = this.blockFrames[this.topFrame + BLOCK_CURRENT];
+      this.openBlockCollection(owner, keyStart, VALUE_MAPPING);
+      this.pushBlockFrame(indent, 0, owner);
+    }
+    const parent = this.blockFrames[this.topFrame + BLOCK_OWNER];
+    this.blockFrames[this.topFrame + BLOCK_CURRENT] = this.addRecord(parent, keyStart, keyEnd, -1, KIND_KEY | flags << 16);
+  }
+
+  private addItem(indent: number, position: number): void {
+    while (this.blockFrames[this.topFrame] > indent) this.popBlockFrame();
+    // A list can start at the same column as the key that holds it.
+    if (this.blockFrames[this.topFrame] < indent || this.blockFrames[this.topFrame + BLOCK_IS_SEQUENCE] === 0) {
+      const owner = this.blockFrames[this.topFrame + BLOCK_CURRENT];
+      this.openBlockCollection(owner, position, VALUE_SEQUENCE);
+      this.pushBlockFrame(indent, 1, owner);
+    }
+    const frames = this.blockFrames, top = this.topFrame;
+    frames[top + BLOCK_CURRENT] = this.addRecord(frames[top + BLOCK_OWNER], position, position, frames[top + BLOCK_ITEM_COUNT]++, KIND_ITEM);
+  }
+
+  private openBlockCollection(owner: number, position: number, valueKind: number): void {
+    const start = owner * RECORD_SIZE;
+    const previousKind = this.records[start + OFFSET_META] >> 8 & 255;
+    if (previousKind !== VALUE_NULL && previousKind !== valueKind) this.addProblem(position, 'second value');
+    this.setValueKind(start, valueKind);
+    this.records[start + OFFSET_VALUE_START] = position;
+  }
+
+  /** Stores the value of the current key, list item or document. */
+  private setValue(position: number, end: number, valueKind: number): void {
+    const start = this.blockFrames[this.topFrame + BLOCK_CURRENT] * RECORD_SIZE;
+    const records = this.records;
+    this.lastEnd = end;
+    if ((records[start + OFFSET_META] >> 8 & 255) !== VALUE_NULL) {
+      this.addProblem(position, 'second value');
+      return;
+    }
+    records[start + OFFSET_VALUE_START] = position;
+    records[start + OFFSET_VALUE_END] = end;
+    records[start + OFFSET_META] |= valueKind << 8;
+  }
+
+  /** Replaces the value kind of the record that starts at `start`. */
+  private setValueKind(start: number, valueKind: number): void {
+    this.records[start + OFFSET_META] = this.records[start + OFFSET_META] & ~0xff00 | valueKind << 8;
+  }
+
+  // Flow content and JSON
+
+  /**
+   * Skips white space, line breaks and comments.
+   *
+   * @returns The position of the next token, or the end of the source if there is none in this document.
+   */
+  private skipFlowSpace(position: number): number {
+    const source = this.source, length = source.length, isJson = this.isJson;
+    while (position < length) {
+      const char = source[position];
+      if (char === SPACE || char === TAB || char === CARRIAGE_RETURN) {
+        position++;
+      } else if (char === NEWLINE) {
+        position++;
+        if (!isJson && this.isDocumentMarker(position, DASH)) return length;
+      } else if (
+        char === HASH && !isJson
+        || char === SLASH && isJson && position + 1 < length && source[position + 1] === SLASH
+      ) {
+        position = source.indexOf(NEWLINE, position);
+        if (position < 0) return length;
+      } else if (char === SLASH && isJson && position + 1 < length && source[position + 1] === ASTERISK) {
+        let end = position + 2;
+        while (end + 1 < length && !(source[end] === ASTERISK && source[end + 1] === SLASH)) end++;
+        if (end + 1 >= length) return length;
+        position = end + 2;
+      } else {
+        return position;
+      }
+    }
+    return position;
+  }
+
+  /**
+   * Scans a flow collection, or any JSON value, and stores it in the current record.
+   *
+   * Nested collections use a list of frames instead of recursion, so deep nesting cannot
+   * overflow the call stack.
+   *
+   * @returns The position after the value.
+   */
+  private scanFlowValue(position: number): number {
+    const source = this.source, isJson = this.isJson;
+    const first = source[position];
+    if (first !== LEFT_BRACE && first !== LEFT_BRACKET) {
+      const end = this.findFlowScalarEnd(position);
+      this.setValue(position, end, VALUE_SCALAR);
+      return end;
+    }
+    let end = position;
+    let top = this.openFlowCollection(-FRAME_SIZE, this.blockFrames[this.topFrame + BLOCK_CURRENT], position);
+    position++;
+    for (let step = 0; ; step++) {
+      if ((step & 4095) === 0 && this.shouldStop()) return source.length;
+      const previous = position;
+      position = this.skipFlowSpace(position);
+      const frames = this.flowFrames;
+      if (position >= source.length) {
+        // Close everything after the last token, so that scanning can continue there.
+        this.addProblem(end, 'unclosed flow collection');
+        for (let frame = top; frame >= 0; frame -= FRAME_SIZE) {
+          this.records[frames[frame + FLOW_OWNER] * RECORD_SIZE + OFFSET_VALUE_END] = end;
+        }
+        this.lastEnd = end;
+        return Math.max(end, previous);
+      }
+      const char = source[position];
+      if (char === COMMA) {
+        frames[top + FLOW_CURRENT] = -1;
+        frames[top + FLOW_EXPECTS_VALUE] = 0;
+        position++;
+        continue;
+      }
+      if (char === RIGHT_BRACKET || char === RIGHT_BRACE) {
+        position++;
+        end = position;
+        this.records[frames[top + FLOW_OWNER] * RECORD_SIZE + OFFSET_VALUE_END] = end;
+        this.lastEnd = end;
+        top -= FRAME_SIZE;
+        if (top < 0) return end;
+        continue;
+      }
+      if (char === COLON) {
+        frames[top + FLOW_EXPECTS_VALUE] = 1;
+        position++;
+        continue;
+      }
+      if (char === AMPERSAND || char === EXCLAMATION_MARK) {
+        // Skip an anchor or a tag.
+        while (position < source.length && !isBlank(source[position]) && source[position] !== NEWLINE && source[position] !== COMMA) position++;
+        continue;
+      }
+
+      this.moveToLineOf(position);
+      const isSequence = frames[top + FLOW_IS_SEQUENCE] !== 0, isValue = frames[top + FLOW_EXPECTS_VALUE] !== 0;
+      const owner = frames[top + FLOW_OWNER];
+      if (isSequence && !isValue) {
+        frames[top + FLOW_CURRENT] = this.addRecord(owner, position, position, frames[top + FLOW_ITEM_COUNT]++, KIND_ITEM);
+      }
+      if ((char === LEFT_BRACE || char === LEFT_BRACKET) && (isJson || !this.isTemplateStart(position))) {
+        if (frames[top + FLOW_CURRENT] < 0) {
+          this.addProblem(position, 'unsupported complex key');
+          frames[top + FLOW_CURRENT] = this.addRecord(owner, position, position, -1, KIND_KEY);
+        }
+        top = this.openFlowCollection(top, frames[top + FLOW_CURRENT], position);
+        position++;
+        end = position;
+        continue;
+      }
+
+      end = this.findFlowScalarEnd(position);
+      let keyStart = position, keyEnd = end, flags = 0;
+      if ((char === DOUBLE_QUOTE || char === SINGLE_QUOTE) && end > position + 1) {
+        keyStart = position + 1;
+        keyEnd = end - 1;
+        flags = FLAG_QUOTED;
+      }
+      if (isSequence && !isValue && !isJson) {
+        // A list item written as `[key: value]` is a mapping with one key.
+        const next = this.skipFlowSpace(end);
+        if (next < source.length && source[next] === COLON) {
+          const item = frames[top + FLOW_CURRENT];
+          this.setValueKind(item * RECORD_SIZE, VALUE_MAPPING);
+          this.records[item * RECORD_SIZE + OFFSET_VALUE_START] = position;
+          frames[top + FLOW_CURRENT] = this.addRecord(item, keyStart, keyEnd, -1, KIND_KEY | flags << 16);
+          position = end;
           continue;
         }
       }
-      if (!seq && !value) {
-        fl[t + 1] = this.rec(fl[t], ks, ke, -1, KEY | flags << 16);
-      } else if (fl[t + 1] >= 0) {
-        const r = fl[t + 1] * STRIDE, x = this.recs;
-        x[r + VAL_START] = p; x[r + VAL_END] = q;
-        this.setKind(r, c === STAR ? ALIAS : SCALAR);
-        if (seq && value) x[x[r + PARENT] * STRIDE + VAL_END] = q;
+      if (!isSequence && !isValue) {
+        frames[top + FLOW_CURRENT] = this.addRecord(owner, keyStart, keyEnd, -1, KIND_KEY | flags << 16);
+      } else if (frames[top + FLOW_CURRENT] >= 0) {
+        const start = frames[top + FLOW_CURRENT] * RECORD_SIZE, records = this.records;
+        records[start + OFFSET_VALUE_START] = position;
+        records[start + OFFSET_VALUE_END] = end;
+        this.setValueKind(start, char === ASTERISK ? VALUE_ALIAS : VALUE_SCALAR);
+        if (isSequence && isValue) records[records[start + OFFSET_PARENT] * RECORD_SIZE + OFFSET_VALUE_END] = end;
       }
-      p = end = q;
-      this.lastEnd = q;
+      position = end;
+      this.lastEnd = end;
     }
   }
 
-  private openFlow(t: number, owner: number, p: number): number {
-    const seq = this.src[p] === LB;
-    const r = owner * STRIDE;
-    this.setKind(r, seq ? SEQ : MAP);
-    this.recs[r + VAL_START] = p;
-    t += F;
-    if (t === this.fl.length) {
-      const b = new Int32Array(this.fl.length * 2);
-      b.set(this.fl);
-      this.fl = b;
-    }
-    const f = this.fl;
-    f[t] = owner; f[t + 1] = -1; f[t + 2] = seq ? 1 : 0; f[t + 3] = 0; f[t + 4] = 0;
-    return t;
+  /** Adds a flow frame after the one at `top` and returns where it starts. */
+  private openFlowCollection(top: number, owner: number, position: number): number {
+    const isSequence = this.source[position] === LEFT_BRACKET;
+    const start = owner * RECORD_SIZE;
+    this.setValueKind(start, isSequence ? VALUE_SEQUENCE : VALUE_MAPPING);
+    this.records[start + OFFSET_VALUE_START] = position;
+    top += FRAME_SIZE;
+    if (top === this.flowFrames.length) this.flowFrames = doubled(this.flowFrames);
+    const frames = this.flowFrames;
+    frames[top + FLOW_OWNER] = owner;
+    frames[top + FLOW_CURRENT] = -1;
+    frames[top + FLOW_IS_SEQUENCE] = isSequence ? 1 : 0;
+    frames[top + FLOW_EXPECTS_VALUE] = 0;
+    frames[top + FLOW_ITEM_COUNT] = 0;
+    return top;
   }
 
-  private flowScalar(p: number): number {
-    const s = this.src, n = this.n, json = this.json;
-    if (s[p] === DQ || s[p] === SQ && !json) return this.quoteEnd(p);
-    let q = p, end = p;
-    while (q < n) {
-      const c = s[q];
-      if (c === COMMA || c === LB || c === RB || c === LC || c === RC) {
-        if (c === LC && !json && this.templ(q)) { q = this.templEnd(q); end = q; continue; }
+  /** Returns the end of the text at `position`. The result is always greater than `position`. */
+  private findFlowScalarEnd(position: number): number {
+    const source = this.source, length = source.length, isJson = this.isJson;
+    if (source[position] === DOUBLE_QUOTE || source[position] === SINGLE_QUOTE && !isJson) return this.findQuoteEnd(position);
+    let next = position, end = position;
+    while (next < length) {
+      const char = source[next];
+      if (char === COMMA || char === LEFT_BRACKET || char === RIGHT_BRACKET || char === LEFT_BRACE || char === RIGHT_BRACE) {
+        if (char === LEFT_BRACE && !isJson && this.isTemplateStart(next)) {
+          next = this.findTemplateEnd(next);
+          end = next;
+          continue;
+        }
         break;
       }
-      if (c === COLON) {
-        if (json || q + 1 >= n) break;
-        const d = s[q + 1];
-        if (d === SP || d === TAB || d === NL || d === CR || d === COMMA || d === LB || d === RB || d === LC || d === RC) break;
-      } else if (c === HASH) {
-        if (q > p && isWs(s[q - 1])) break;
-      } else if (c === SP || c === TAB || c === CR) {
-        q++;
+      if (char === COLON) {
+        if (isJson || next + 1 >= length) break;
+        const following = source[next + 1];
+        if (
+          following === SPACE || following === TAB || following === NEWLINE || following === CARRIAGE_RETURN
+          || following === COMMA || following === LEFT_BRACKET || following === RIGHT_BRACKET
+          || following === LEFT_BRACE || following === RIGHT_BRACE
+        ) break;
+      } else if (char === HASH) {
+        if (next > position && isBlank(source[next - 1])) break;
+      } else if (char === SPACE || char === TAB || char === CARRIAGE_RETURN) {
+        next++;
         continue;
-      } else if (c === NL) {
-        if (json || this.marker(q + 1, DASH)) break;
-        q++;
+      } else if (char === NEWLINE) {
+        if (isJson || this.isDocumentMarker(next + 1, DASH)) break;
+        next++;
         continue;
       }
-      q++;
-      end = q;
+      next++;
+      end = next;
     }
-    return Math.max(end, p + 1);
+    return Math.max(end, position + 1);
   }
+}
+
+/** Copies an array into one that is twice as long. */
+function doubled(array: Int32Array<ArrayBuffer>): Int32Array<ArrayBuffer> {
+  const larger = new Int32Array(array.length * 2);
+  larger.set(array);
+  return larger;
 }

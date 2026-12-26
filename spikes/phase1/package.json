@@ -1,7 +1,7 @@
 {
   "name": "soundingline-spike-phase1",
   "displayName": "Soundingline (prototype)",
-  "description": "Throwaway phase 1 prototype: Quick Pick search with live preview.",
+  "description": "Prototype of a structural search for YAML and JSON files, with live preview.",
   "publisher": "BrianOrtiz",
   "version": "0.0.1",
   "private": true,

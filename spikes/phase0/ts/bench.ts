@@ -1,223 +1,293 @@
-// Phase 0 benchmark. Run it with VS Code's own runtime, which is what an extension host uses:
-//   ELECTRON_RUN_AS_NODE=1 /usr/share/code/code bench.ts [repeats] [case filter, a regex] [output name]
-// Every scenario runs in a fresh host process per repeat. Results: ../results/raw/*.json and a table on stdout.
+/**
+ * Measures the speed and memory use of both engines.
+ *
+ * Usage: `bench.ts [repeats] [filter] [output name]`
+ *
+ * - `repeats` is the number of times to run each case. The default is 5.
+ * - `filter` is a regular expression that selects cases, such as `'^file multi'`.
+ * - `output name` names the file with all measurements in `results/raw`. The default is `bench`.
+ *
+ * Run this with the Node.js runtime inside VS Code, because that is where an extension runs.
+ * Each case runs in a new process, so its first measurement includes the cost of a cold start.
+ *
+ * @module
+ */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { cpus, release } from 'node:os';
 import { join } from 'node:path';
-import { hwm, impls, type Client } from './client.ts';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { clientFactories, readPeakMemory, type EngineClient } from './client.ts';
 
-const dir = join(import.meta.dirname, '../../../testdata/generated');
-const now = () => performance.now();
-const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
-const mix = ['replicas', 'spec.template.spec.containers.image', 'spec.template.**.image', 'labels."app.kubernetes.io/name"', 'image: nginx', '@Deployment spec.**.image', 'e', 'description: the'];
-type Out = Record<string, number[]>;
+const FIXTURES_FOLDER = join(import.meta.dirname, '../../../testdata/generated');
+const WORKSPACE_FOLDER = join(FIXTURES_FOLDER, 'workspace');
+const RESULTS_FOLDER = join(import.meta.dirname, '../results/raw');
+const DOCUMENT_ID = 'document';
 
-const load = (f: string) => readFileSync(join(dir, f), 'utf8').replace(/^\uFEFF/, '');
-/** Longest time the host's event loop was blocked while f ran. */
-async function blocked(f: () => Promise<unknown>): Promise<number> {
-  // A spinning setImmediate loop: perf_hooks.monitorEventLoopDelay missed long blocks in this runtime.
-  let max = 0, last = now(), on = true;
-  const tick = () => { const t = now(); max = Math.max(max, t - last); last = t; if (on) setImmediate(tick); };
-  tick();
-  await sleep(5);
-  max = 0;
-  await f();
-  await new Promise((ok) => setImmediate(() => setImmediate(ok)));
-  on = false;
-  return max;
+/** Engine name for a run without an engine. Its memory use is subtracted from the other results. */
+const BASELINE = 'none';
+
+const queries = [
+  'replicas', 'spec.template.spec.containers.image', 'spec.template.**.image', 'labels."app.kubernetes.io/name"',
+  'image: nginx', '@Deployment spec.**.image', 'e', 'description: the',
+];
+
+/** Measured values for each metric. Times are in milliseconds and memory is in bytes. */
+type Measurements = Record<string, number[]>;
+
+/**
+ * Runs one benchmark case.
+ *
+ * @param startEngine - Starts the engine, or is `undefined` for the baseline.
+ * @param fileName - Name of the fixture.
+ */
+type Scenario = (startEngine: (() => EngineClient) | undefined, fileName: string) => Promise<Measurements>;
+
+function readFixture(fileName: string): string {
+  return readFileSync(join(FIXTURES_FOLDER, fileName), 'utf8').replace(/^\uFEFF/, '');
 }
 
-const scenarios: Record<string, (make: () => Client, file: string) => Promise<Out>> = {
-  /** Spawn, open and answer one query, including engine start. */
-  async start(make, file) {
-    const text = load(file);
-    const t = now();
-    const c = make();
-    await c.ready;
-    const ready = now() - t;
-    const o = c.open('d', 1, text, file.endsWith('.json'));
-    await c.search('d', 1, 'replicas', true).result;
-    const first = now() - t;
-    await o.result;
-    await c.close();
-    return { ready, first } as unknown as Out;
+const isJsonFile = (fileName: string): boolean => fileName.endsWith('.json');
+
+/** Returns how long an action takes, in milliseconds. */
+async function measureTime(action: () => Promise<unknown>): Promise<number> {
+  const startTime = performance.now();
+  await action();
+  return performance.now() - startTime;
+}
+
+/**
+ * Returns the longest time that an action blocks the main thread, in milliseconds.
+ *
+ * This uses its own timer, because `monitorEventLoopDelay` missed long pauses in VS Code's runtime.
+ */
+async function measureLongestBlock(action: () => Promise<unknown>): Promise<number> {
+  let longest = 0, lastTick = performance.now(), isRunning = true;
+  const tick = () => {
+    const now = performance.now();
+    longest = Math.max(longest, now - lastTick);
+    lastTick = now;
+    if (isRunning) setImmediate(tick);
+  };
+  tick();
+  await sleep(5);
+  longest = 0;
+  await action();
+  await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+  isRunning = false;
+  return longest;
+}
+
+function insertHash(client: EngineClient, version: number, line: number): void {
+  client.changeDocument(DOCUMENT_ID, version, [{ startLine: line, startCharacter: 0, endLine: line, endCharacter: 0, text: '#' }]);
+}
+
+/** Cancels a request after a delay and returns the time until the engine confirms it. */
+async function measureCancel(client: EngineClient, startRequest: () => { id: number; response: Promise<{ cancelled?: boolean }> }, delay: number): Promise<number> {
+  const { id, response } = startRequest();
+  await sleep(delay);
+  return measureTime(async () => {
+    client.cancel(id);
+    assert((await response).cancelled, 'The request finished before it was cancelled.');
+  });
+}
+
+const scenarios: Record<string, Scenario> = {
+  /** Starts the engine, opens a file and waits for the first result. */
+  async start(startEngine, fileName) {
+    const text = readFixture(fileName);
+    const startTime = performance.now();
+    const client = startEngine!();
+    await client.ready;
+    const ready = performance.now() - startTime;
+    const opened = client.openDocument(DOCUMENT_ID, 1, text, isJsonFile(fileName));
+    await client.searchDocument(DOCUMENT_ID, 1, 'replicas', true).response;
+    const first = performance.now() - startTime;
+    await opened.response;
+    await client.close();
+    return { ready: [ready], first: [first] };
   },
 
-  async file(make, file) {
-    const text = load(file), json = file.endsWith('.json');
-    const lines = text.split('\n').length;
-    const c = make();
-    await c.ready;
-    const out: Out = { open: [], openWarm: [], scanWarm: [], block: [], query: [], edit: [], typing: [] };
-    out.block.push(await blocked(async () => {
-      const t = now();
-      await c.open('d', 1, text, json).result;
-      out.open.push(now() - t);
+  /** Opens, searches and edits one file. */
+  async file(startEngine, fileName) {
+    const text = readFixture(fileName);
+    const middleLine = Math.floor(text.split('\n').length / 2);
+    const client = startEngine!();
+    await client.ready;
+    const openDocument = () => client.openDocument(DOCUMENT_ID, 1, text, isJsonFile(fileName)).response;
+    const measurements: Measurements = { open: [], openWarm: [], scanWarm: [], block: [], query: [], edit: [], typing: [] };
+
+    measurements.block.push(await measureLongestBlock(async () => {
+      measurements.open.push(await measureTime(openDocument));
     }));
     for (let i = 0; i < 5; i++) {
-      const t = now();
-      const r = await c.open('d', 1, text, json).result;
-      out.openWarm.push(now() - t);
-      out.scanWarm.push(r.scanMs!);
+      measurements.openWarm.push(await measureTime(async () => {
+        measurements.scanWarm.push((await openDocument()).scanMs!);
+      }));
     }
     for (let i = 0; i < 80; i++) {
-      const t = now();
-      await c.search('d', 1, mix[i % mix.length], true).result;
-      out.query.push(now() - t);
+      measurements.query.push(await measureTime(() => client.searchDocument(DOCUMENT_ID, 1, queries[i % queries.length], true).response));
     }
-    // Edit, then ask for a result that includes the edit.
-    let v = 1;
+    let version = 1;
     for (let i = 0; i < 15; i++) {
-      const line = Math.floor(lines / 2) + i;
-      const t = now();
-      c.change('d', ++v, [{ startLine: line, startChar: 0, endLine: line, endChar: 0, text: '#' }]);
-      await c.search('d', v, 'replicas', true).result;
-      out.edit.push(now() - t);
+      measurements.edit.push(await measureTime(() => {
+        insertHash(client, ++version, middleLine + i);
+        return client.searchDocument(DOCUMENT_ID, version, 'replicas', true).response;
+      }));
     }
-    if (text.length < 5e6) { await c.close(); return out; }
-    // Typing: an edit every 50 ms, each followed by a query on whatever index is ready.
-    const pending: Promise<void>[] = [];
-    out.blockTyping = [await blocked(async () => {
-      for (let i = 0; i < 30; i++) {
-        c.change('d', ++v, [{ startLine: 20, startChar: 0, endLine: 20, endChar: 0, text: '#' }]);
-        await sleep(5);
-        const t = now();
-        pending.push(c.search('d', v, mix[i % 6], false).result.then(() => { out.typing.push(now() - t); }));
-        await sleep(45);
-      }
-      await Promise.all(pending);
-    })];
-    await c.close();
-    return out;
+
+    // Small files are indexed too quickly for typing to be affected.
+    if (text.length > 5e6) {
+      measurements.blockTyping = [await measureLongestBlock(async () => {
+        const searches: Promise<unknown>[] = [];
+        for (let i = 0; i < 30; i++) {
+          insertHash(client, ++version, 20);
+          await sleep(5);
+          searches.push(
+            measureTime(() => client.searchDocument(DOCUMENT_ID, version, queries[i % 6], false).response)
+              .then((time) => measurements.typing.push(time)),
+          );
+          await sleep(45);
+        }
+        await Promise.all(searches);
+      })];
+    }
+    await client.close();
+    return measurements;
   },
 
-  /** Peak memory of host plus engine after open, edits and queries. Subtract the `none` run. */
-  async memory(make, file) {
-    const text = load(file), json = file.endsWith('.json');
-    if (process.argv[3] === 'none') return { peak: [hwm('self')] };
-    const c = make();
-    await c.ready;
-    await c.open('d', 1, text, json).result;
-    for (let v = 2; v < 22; v++) {
-      c.change('d', v, [{ startLine: 20, startChar: 0, endLine: 20, endChar: 0, text: '#' }]);
-      await c.search('d', v, mix[v % mix.length], true).result;
+  /** Measures peak memory after opening, editing and searching one file. */
+  async memory(startEngine, fileName) {
+    const text = readFixture(fileName);
+    if (!startEngine) return { peak: [readPeakMemory('self')] };
+    const client = startEngine();
+    await client.ready;
+    await client.openDocument(DOCUMENT_ID, 1, text, isJsonFile(fileName)).response;
+    for (let version = 2; version < 22; version++) {
+      insertHash(client, version, 20);
+      await client.searchDocument(DOCUMENT_ID, version, queries[version % queries.length], true).response;
     }
-    const peak = hwm('self') + c.peak();
-    await c.close();
+    const peak = readPeakMemory('self') + client.getPeakMemory();
+    await client.close();
     return { peak: [peak] };
   },
 
-  async cancel(make, file) {
-    const text = load(file), json = file.endsWith('.json');
-    const c = make();
-    await c.ready;
-    const out: Out = { cancel: [] };
+  /** Cancels indexing while the engine is scanning. */
+  async cancel(startEngine, fileName) {
+    const text = readFixture(fileName);
+    const client = startEngine!();
+    await client.ready;
+    const cancel: number[] = [];
     for (let i = 0; i < 5; i++) {
-      const o = c.open('d', 1, text, json);
-      // Wait until the engine has the text and is scanning.
-      await sleep(60);
-      const t = now();
-      c.cancel(o.id);
-      const r = await o.result;
-      out.cancel.push(now() - t);
-      assert(r.cancelled);
+      cancel.push(await measureCancel(client, () => client.openDocument(DOCUMENT_ID, 1, text, isJsonFile(fileName)), 60));
     }
-    await c.close();
-    return out;
+    await client.close();
+    return { cancel };
   },
 
-  async workspace(make) {
-    const root = join(dir, 'workspace');
-    const paths = readdirSync(root, { recursive: true }).map(String).filter((p) => p.endsWith('.yaml')).sort();
-    if (process.argv[3] === 'none') return { peak: [hwm('self')] };
-    const c = make();
-    await c.ready;
-    const out: Out = { index: [], indexWarm: [], query: [], block: [], cancel: [] };
-    let records;
-    out.block.push(await blocked(async () => {
-      const t = now();
-      records = (await c.wsIndex(paths).result).records;
-      out.index.push(now() - t);
+  /** Indexes and searches 10,000 files. */
+  async workspace(startEngine) {
+    const paths = readdirSync(WORKSPACE_FOLDER, { recursive: true, encoding: 'utf8' }).filter((path) => path.endsWith('.yaml')).sort();
+    if (!startEngine) return { peak: [readPeakMemory('self')] };
+    const client = startEngine();
+    await client.ready;
+    const measurements: Measurements = { index: [], indexWarm: [], query: [], block: [], cancel: [] };
+    measurements.block.push(await measureLongestBlock(async () => {
+      measurements.index.push(await measureTime(async () => {
+        measurements.records = [(await client.indexWorkspace(paths).response).records!];
+      }));
     }));
     for (let i = 0; i < 40; i++) {
-      const t = now();
-      await c.wsSearch(mix[i % mix.length]).result;
-      out.query.push(now() - t);
+      measurements.query.push(await measureTime(() => client.searchWorkspace(queries[i % queries.length]).response));
     }
-    out.peak = [hwm('self') + c.peak()];
-    out.records = [records!];
-    for (let i = 0; i < 3; i++) {
-      const o = c.wsIndex(paths);
-      await sleep(20);
-      const t = now();
-      c.cancel(o.id);
-      const r = await o.result;
-      out.cancel.push(now() - t);
-      assert(r.cancelled);
-    }
-    const t = now();
-    await c.wsIndex(paths).result;
-    out.indexWarm.push(now() - t);
-    await c.close();
-    return out;
+    measurements.peak = [readPeakMemory('self') + client.getPeakMemory()];
+    for (let i = 0; i < 3; i++) measurements.cancel.push(await measureCancel(client, () => client.indexWorkspace(paths), 20));
+    measurements.indexWarm.push(await measureTime(() => client.indexWorkspace(paths).response));
+    await client.close();
+    return measurements;
   },
 };
 
-if (process.argv[2] === 'run') {
-  const [, , , impl, scenario, file] = process.argv;
-  const root = scenario === 'workspace' ? join(dir, 'workspace') : dir;
-  const r = await scenarios[scenario](() => impls[impl](root), file);
-  process.stdout.write(JSON.stringify(r));
-} else {
-  const repeats = Number(process.argv[2] ?? 5);
-  const plan: [string, string, string[]][] = [
-    ['start', 'manifest-100k.yaml', ['go', 'ts-1', 'ts-2']],
-    ['start', 'multi-10m.yaml', ['go', 'ts-1', 'ts-2']],
-    ...['manifest-100k.yaml', 'cert-manager-1m.yaml', 'unicode-1m.yaml', 'broken-1m.yaml', 'helm-templates.yaml', 'multi-10m.yaml', 'single-crd-10m.yaml', 'openapi-50m.json']
-      .map((f): [string, string, string[]] => ['file', f, /10m|50m/.test(f) ? ['go', 'go-json', 'ts-1', 'ts-2'] : ['go', 'ts-1']]),
-    ...['multi-10m.yaml', 'openapi-50m.json'].map((f): [string, string, string[]] => ['memory', f, ['none', 'go', 'ts-1', 'ts-2']]),
-    ['cancel', 'openapi-50m.json', ['go', 'ts-1', 'ts-2']],
-    ['workspace', 'workspace', ['none', 'go-1', 'go-4', 'go', 'ts-1', 'ts-4', 'ts-8']],
-  ];
-  const filter = new RegExp(process.argv[3] ?? '');
-  for (let i = plan.length - 1; i >= 0; i--) if (!filter.test(`${plan[i][0]} ${plan[i][1]}`)) plan.splice(i, 1);
-  const results: Record<string, Out> = {};
-  for (let k = 0; k < repeats; k++) {
-    for (const [scenario, file, names] of plan) {
-      // Rotate the order so that drift does not favor one side.
-      for (let i = 0; i < names.length; i++) {
-        const impl = names[(i + k) % names.length];
-        const r = JSON.parse(execFileSync(process.execPath, [import.meta.filename, 'run', impl, scenario, file], { encoding: 'utf8', maxBuffer: 1 << 28 })) as Out;
-        const all = (results[`${scenario} ${file} ${impl}`] ??= {});
-        for (const [m, v] of Object.entries(r)) (all[m] ??= []).push(...[v].flat());
+/** One scenario and file, with the engines to compare. */
+interface BenchmarkCase {
+  scenario: string;
+  fileName: string;
+  engines: string[];
+}
+
+const smallFiles = ['manifest-100k.yaml', 'cert-manager-1m.yaml', 'unicode-1m.yaml', 'broken-1m.yaml', 'helm-templates.yaml'];
+const largeFiles = ['multi-10m.yaml', 'single-crd-10m.yaml', 'openapi-50m.json'];
+const benchmarkCases: BenchmarkCase[] = [
+  ...['manifest-100k.yaml', 'multi-10m.yaml'].map((fileName) => ({ scenario: 'start', fileName, engines: ['go', 'ts-1', 'ts-2'] })),
+  ...smallFiles.map((fileName) => ({ scenario: 'file', fileName, engines: ['go', 'ts-1'] })),
+  ...largeFiles.map((fileName) => ({ scenario: 'file', fileName, engines: ['go', 'go-json', 'ts-1', 'ts-2'] })),
+  ...['multi-10m.yaml', 'openapi-50m.json'].map((fileName) => ({ scenario: 'memory', fileName, engines: [BASELINE, 'go', 'ts-1', 'ts-2'] })),
+  { scenario: 'cancel', fileName: 'openapi-50m.json', engines: ['go', 'ts-1', 'ts-2'] },
+  { scenario: 'workspace', fileName: 'workspace', engines: [BASELINE, 'go-1', 'go-4', 'go', 'ts-1', 'ts-4', 'ts-8'] },
+];
+
+/** Runs one scenario in this process and prints its measurements as JSON. */
+async function runScenario(engine: string, scenario: string, fileName: string): Promise<void> {
+  const root = scenario === 'workspace' ? WORKSPACE_FOLDER : FIXTURES_FOLDER;
+  const startEngine = engine === BASELINE ? undefined : () => clientFactories[engine](root);
+  process.stdout.write(JSON.stringify(await scenarios[scenario](startEngine, fileName)));
+}
+
+/** Runs the selected cases in separate processes, saves all measurements and prints a report. */
+function runBenchmark(repeats: number, filter: RegExp, outputName: string): void {
+  const cases = benchmarkCases.filter(({ scenario, fileName }) => filter.test(`${scenario} ${fileName}`));
+  const results: Record<string, Measurements> = {};
+  for (let repeat = 0; repeat < repeats; repeat++) {
+    for (const { scenario, fileName, engines } of cases) {
+      for (let i = 0; i < engines.length; i++) {
+        // Start with a different engine each time, so that no engine always runs first.
+        const engine = engines[(i + repeat) % engines.length];
+        const output = execFileSync(process.execPath, [import.meta.filename, 'run', engine, scenario, fileName], { encoding: 'utf8', maxBuffer: 1 << 28 });
+        const collected = (results[`${scenario} ${fileName} ${engine}`] ??= {});
+        for (const [metric, values] of Object.entries(JSON.parse(output) as Measurements)) (collected[metric] ??= []).push(...values);
       }
     }
-    process.stderr.write(`repeat ${k + 1}/${repeats}\n`);
+    process.stderr.write(`repeat ${repeat + 1}/${repeats}\n`);
   }
-  const raw = join(import.meta.dirname, '../results/raw');
-  mkdirSync(raw, { recursive: true });
-  writeFileSync(join(raw, `${process.argv[4] ?? 'bench'}.json`), JSON.stringify(results));
-  const pct = (v: number[], p: number) => { const s = [...v].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.ceil(p * s.length) - 1)]; };
-  const f = (x: number) => (x >= 100 ? x.toFixed(0) : x.toFixed(1));
-  console.log(`${cpus()[0].model}, Linux ${release()}, Node ${process.versions.node}, V8 ${process.versions.v8}, Electron ${process.versions.electron ?? '-'}, ${repeats} repeats, ${new Date().toISOString()}`);
+  mkdirSync(RESULTS_FOLDER, { recursive: true });
+  writeFileSync(join(RESULTS_FOLDER, `${outputName}.json`), JSON.stringify(results));
+
+  const { node, v8, electron } = process.versions;
+  console.log(`${cpus()[0].model}, Linux ${release()}, Node ${node}, V8 ${v8}, Electron ${electron ?? '-'}, ${repeats} repeats, ${new Date().toISOString()}`);
   console.log('times in ms as median / P95 (count); memory in MB, median, baseline host process subtracted\n');
-  for (const [scenario, file, names] of plan) {
-    const cols = names.filter((n) => n !== 'none');
-    console.log(`### ${scenario}: ${file}\n\n| | ${cols.join(' | ')} |\n|${' --- |'.repeat(cols.length + 1)}`);
-    const metrics = Object.keys(results[`${scenario} ${file} ${cols[0]}`]);
-    const base = results[`${scenario} ${file} none`]?.peak;
-    for (const m of metrics) {
-      const cells = cols.map((n) => {
-        const v = results[`${scenario} ${file} ${n}`][m];
-        if (!v?.length) return '-';
-        if (m === 'peak') return f((pct(v, 0.5) - pct(base!, 0.5)) / 1e6);
-        if (m === 'records') return String(v[0]);
-        return `${f(pct(v, 0.5))} / ${f(pct(v, 0.95))} (${v.length})`;
-      });
-      console.log(`| ${m} | ${cells.join(' | ')} |`);
-    }
-    console.log();
+  for (const benchmarkCase of cases) printTable(benchmarkCase, results);
+}
+
+/** Prints the results of one case as a Markdown table. */
+function printTable({ scenario, fileName, engines }: BenchmarkCase, results: Record<string, Measurements>): void {
+  const columns = engines.filter((engine) => engine !== BASELINE);
+  const baseline = results[`${scenario} ${fileName} ${BASELINE}`]?.peak;
+  console.log(`### ${scenario}: ${fileName}\n\n| | ${columns.join(' | ')} |\n|${' --- |'.repeat(columns.length + 1)}`);
+  for (const metric of Object.keys(results[`${scenario} ${fileName} ${columns[0]}`])) {
+    const cells = columns.map((engine) => {
+      const values = results[`${scenario} ${fileName} ${engine}`][metric];
+      if (values.length === 0) return '-';
+      if (metric === 'peak') return formatNumber((getPercentile(values, 0.5) - getPercentile(baseline, 0.5)) / 1e6);
+      if (metric === 'records') return String(values[0]);
+      return `${formatNumber(getPercentile(values, 0.5))} / ${formatNumber(getPercentile(values, 0.95))} (${values.length})`;
+    });
+    console.log(`| ${metric} | ${cells.join(' | ')} |`);
   }
+  console.log();
+}
+
+/** Returns the smallest value that is at least as large as the given share of all values. */
+function getPercentile(values: number[], share: number): number {
+  return values.toSorted((a, b) => a - b)[Math.ceil(share * values.length) - 1];
+}
+
+const formatNumber = (value: number): string => value.toFixed(value >= 100 ? 0 : 1);
+
+if (process.argv[2] === 'run') {
+  const [engine, scenario, fileName] = process.argv.slice(3);
+  await runScenario(engine, scenario, fileName);
+} else {
+  const [repeats = '5', filter = '', outputName = 'bench'] = process.argv.slice(2);
+  runBenchmark(Number(repeats), new RegExp(filter), outputName);
 }

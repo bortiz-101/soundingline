@@ -1,5 +1,9 @@
-// check compares the spike scanner with go.yaml.in/yaml/v4 on valid files:
-// same keys and list items, same order, same line, same column, same nesting.
+// Command check compares the scanner with the yaml/v4 parser.
+//
+// Both must find the same keys and list items, in the same order, with the same
+// line, column and nesting depth. Usage:
+//
+//	go run ./cmd/check file...
 package main
 
 import (
@@ -14,12 +18,15 @@ import (
 	"soundingline/spike-phase0/scan"
 )
 
+// entry is a key or list item in the form that is compared. Lines and columns
+// count from 1.
 type entry struct {
 	depth, line, col int
 	item             bool
 	key              string
 }
 
+// ref reads the entries with yaml/v4.
 func ref(src []byte) (out []entry, docs int, err error) {
 	dec := yaml.NewDecoder(bytes.NewReader(src))
 	var walk func(n *yaml.Node, depth int)
@@ -55,6 +62,7 @@ func ref(src []byte) (out []entry, docs int, err error) {
 	}
 }
 
+// ours converts the scanner's records to entries.
 func ours(x *scan.Index) (out []entry, docs int) {
 	depth := make([]int, len(x.Recs))
 	for i := range x.Recs {

@@ -1,141 +1,197 @@
-// Phase 1 prototype. Throwaway: it exists to find out whether the interaction is useful.
+/**
+ * Prototype of the search command, built to find out whether the interaction is useful.
+ *
+ * It adds one command, "Soundingline: Find Key in Current File". The command opens a list that
+ * updates while the user types. Moving through the list shows each result in the editor.
+ *
+ * @module
+ */
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import * as vscode from 'vscode';
-import type { Match, Request, Response } from './worker.ts';
+import type { ResourceHit, SearchResponse, WorkerRequest } from './worker.ts';
 
-const SYNC_LIMIT = 50 * 1024 * 1024;
-const supported = /\.(ya?ml|json|jsonc)$/i;
+/** VS Code does not share files above this size with extensions. */
+const MAX_SHARED_FILE_SIZE = 50 * 1024 * 1024;
+const SUPPORTED_EXTENSIONS = /\.(ya?ml|json|jsonc)$/i;
+const SUPPORTED_LANGUAGES = /^(yaml|jsonc?|helm|dockercompose)$/;
 
-interface Item extends vscode.QuickPickItem { hit?: Match }
+/** A row in the list. The row that reports no matches has no `hit`. */
+interface HitItem extends vscode.QuickPickItem {
+  hit?: ResourceHit;
+}
+
+/** Gives the tests access to the open list. */
+export interface TestApi {
+  /** The open list, or `undefined` if there is none. */
+  quickPick?: vscode.QuickPick<HitItem>;
+  /** Fires when results are added to the list. `elapsedMs` counts from the start of the search. */
+  readonly onDidShowResults: vscode.EventEmitter<{ query: string; elapsedMs: number }>;
+}
+
+const testApi: TestApi = { onDidShowResults: new vscode.EventEmitter() };
+
+const lineDecoration = vscode.window.createTextEditorDecorationType({
+  isWholeLine: true,
+  backgroundColor: new vscode.ThemeColor('editor.rangeHighlightBackground'),
+});
+const keyDecoration = vscode.window.createTextEditorDecorationType({
+  backgroundColor: new vscode.ThemeColor('editor.findMatchHighlightBackground'),
+});
 
 let worker: Worker | undefined;
-let opened = ''; // document and version the worker holds
-let requestId = 0;
-let onResponse: ((r: Response) => void) | undefined;
+/** Identifies the text that the worker has indexed. */
+let indexedVersion = '';
+/** ID of the newest search. Responses to older searches are ignored. */
+let latestSearchId = 0;
+let handleResponse: ((response: SearchResponse) => void) | undefined;
 
-const line = vscode.window.createTextEditorDecorationType({ isWholeLine: true, backgroundColor: new vscode.ThemeColor('editor.rangeHighlightBackground') });
-const key = vscode.window.createTextEditorDecorationType({ backgroundColor: new vscode.ThemeColor('editor.findMatchHighlightBackground') });
-
-/** Lets the tests drive the picker. */
-export const probe: { picker?: vscode.QuickPick<Item>; shown: vscode.EventEmitter<{ query: string; ms: number }> } = { shown: new vscode.EventEmitter() };
-
-export function activate(context: vscode.ExtensionContext): typeof probe {
-  context.subscriptions.push(line, key, probe.shown,
-    vscode.commands.registerCommand('soundingline.find', find),
-    { dispose: () => void worker?.terminate() });
-  return probe;
+/** Called by VS Code when the command runs for the first time. */
+export function activate(context: vscode.ExtensionContext): TestApi {
+  context.subscriptions.push(
+    lineDecoration,
+    keyDecoration,
+    testApi.onDidShowResults,
+    vscode.commands.registerCommand('soundingline.find', findKey),
+    { dispose: () => void worker?.terminate() },
+  );
+  return testApi;
 }
 
-function post(m: Request, transfer: ArrayBuffer[] = []): void {
+/** Sends a message to the worker, and starts the worker if it is not running. */
+function postToWorker(request: WorkerRequest, transfer: ArrayBuffer[] = []): void {
   if (!worker) {
     worker = new Worker(join(__dirname, 'worker.js'));
-    worker.on('message', (r: Response) => onResponse?.(r));
+    worker.on('message', (response: SearchResponse) => handleResponse?.(response));
     worker.on('error', () => void vscode.window.showErrorMessage('Soundingline: the search worker stopped. Run the command again.'));
-    worker.on('exit', () => { worker = undefined; opened = ''; });
+    worker.on('exit', () => {
+      worker = undefined;
+      indexedVersion = '';
+    });
   }
-  worker.postMessage(m, transfer);
+  worker.postMessage(request, transfer);
 }
 
-/** Hands the text to the worker unless it already has this version. */
-function load(d: vscode.TextDocument): void {
-  const version = `${d.uri}#${d.version}`;
-  if (version === opened) return;
-  const src = new TextEncoder().encode(d.getText());
-  post({ type: 'open', json: d.languageId.startsWith('json'), src }, [src.buffer]);
-  opened = version;
+/** Sends the text of a document to the worker, unless the worker already has this version. */
+function indexDocument(document: vscode.TextDocument): void {
+  const version = `${document.uri}#${document.version}`;
+  if (version === indexedVersion) return;
+  const source = new TextEncoder().encode(document.getText());
+  postToWorker({ type: 'open', isJson: document.languageId.startsWith('json'), source }, [source.buffer]);
+  indexedVersion = version;
 }
 
-async function find(): Promise<void> {
+/** Runs the "Find Key in Current File" command. */
+async function findKey(): Promise<void> {
   const editor = vscode.window.activeTextEditor;
-  if (!editor || !supported.test(editor.document.uri.path) && !/^(yaml|jsonc?|helm|dockercompose)$/.test(editor.document.languageId)) {
-    // Above 50 MB, VS Code shows a tab but gives extensions no TextEditor or TextDocument.
+  if (!editor || !SUPPORTED_EXTENSIONS.test(editor.document.uri.path) && !SUPPORTED_LANGUAGES.test(editor.document.languageId)) {
+    // A file that is too large has a tab, but VS Code provides no editor or document for it.
     const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
-    const tooLarge = !editor && input instanceof vscode.TabInputText && (await vscode.workspace.fs.stat(input.uri)).size > SYNC_LIMIT;
-    void vscode.window.showInformationMessage(tooLarge
+    const isTooLarge = !editor && input instanceof vscode.TabInputText
+      && (await vscode.workspace.fs.stat(input.uri)).size > MAX_SHARED_FILE_SIZE;
+    void vscode.window.showInformationMessage(isTooLarge
       ? 'Soundingline: files over 50 MB are not supported, because VS Code does not share them with extensions.'
       : 'Soundingline: open a YAML or JSON file first.');
     return;
   }
-  const before = { selections: editor.selections, top: editor.visibleRanges[0] };
-  const picker = vscode.window.createQuickPick<Item>();
-  let shownQuery = '', sentAt = 0, accepted = false;
-  probe.picker = picker;
-  picker.placeholder = 'Key or path, for example containers.image or @Deployment/web spec.replicas';
 
-  const clear = () => { editor.setDecorations(line, []); editor.setDecorations(key, []); };
-  const restore = () => {
-    clear();
-    editor.selections = before.selections;
-    editor.revealRange(before.top, vscode.TextEditorRevealType.AtTop);
+  const originalSelections = editor.selections;
+  const originalRange = editor.visibleRanges[0];
+  const quickPick = vscode.window.createQuickPick<HitItem>();
+  testApi.quickPick = quickPick;
+  quickPick.placeholder = 'Key or path, for example containers.image or @Deployment/web spec.replicas';
+  let searchedQuery = '', searchStartTime = 0, isAccepted = false;
+
+  const clearPreview = () => {
+    editor.setDecorations(lineDecoration, []);
+    editor.setDecorations(keyDecoration, []);
   };
-  const range = (h: Match) => new vscode.Range(h.line, h.char, h.line, h.end);
+  const restoreEditor = () => {
+    clearPreview();
+    editor.selections = originalSelections;
+    editor.revealRange(originalRange, vscode.TextEditorRevealType.AtTop);
+  };
 
   const search = () => {
-    const query = picker.value.trim();
-    requestId++;
-    sentAt = performance.now();
-    if (!query) {
-      picker.items = [];
-      picker.busy = false;
-      restore();
+    latestSearchId++;
+    searchStartTime = performance.now();
+    searchedQuery = quickPick.value.trim();
+    quickPick.busy = searchedQuery !== '';
+    if (!searchedQuery) {
+      quickPick.items = [];
+      restoreEditor();
       return;
     }
-    picker.busy = true;
-    load(editor.document);
-    shownQuery = query;
-    post({ type: 'search', id: requestId, query });
-  };
-  onResponse = (r) => {
-    // Only the answer to the newest query may reach the screen. An edit sends a new query.
-    if (r.id !== requestId) return;
-    picker.busy = false;
-    picker.title = [r.total > r.hits.length ? `First ${r.hits.length} of ${r.total} matches` : '', r.approx ? 'Template: results are approximate' : ''].filter(Boolean).join(' · ') || undefined;
-    if (r.total === 0) clear();
-    picker.items = r.hits.length ? r.hits.map(item) : [{ label: 'No matching keys', alwaysShow: true }];
-    probe.shown.fire({ query: shownQuery, ms: performance.now() - sentAt });
+    indexDocument(editor.document);
+    postToWorker({ type: 'search', id: latestSearchId, query: searchedQuery });
   };
 
-  const subs = [
-    picker.onDidChangeValue(search),
-    vscode.workspace.onDidChangeTextDocument((e) => { if (e.document === editor.document) search(); }),
-    picker.onDidChangeActive(([active]) => {
-      if (!active?.hit) return;
-      const r = range(active.hit);
-      editor.setDecorations(line, [r]);
-      editor.setDecorations(key, [r]);
-      editor.revealRange(r, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+  handleResponse = ({ id, hits, total, isApproximate }) => {
+    // Every keystroke and every edit starts a new search, so an older response is out of date.
+    if (id !== latestSearchId) return;
+    quickPick.busy = false;
+    const notes = [];
+    if (total > hits.length) notes.push(`First ${hits.length} of ${total} matches`);
+    if (isApproximate) notes.push('Template: results are approximate');
+    quickPick.title = notes.join(' · ') || undefined;
+    if (total === 0) clearPreview();
+    quickPick.items = total > 0 ? hits.map(createHitItem) : [{ label: 'No matching keys', alwaysShow: true }];
+    testApi.onDidShowResults.fire({ query: searchedQuery, elapsedMs: performance.now() - searchStartTime });
+  };
+
+  const subscriptions = [
+    quickPick.onDidChangeValue(search),
+    vscode.workspace.onDidChangeTextDocument((event) => {
+      if (event.document === editor.document) search();
     }),
-    picker.onDidAccept(() => {
-      const hit = picker.activeItems[0]?.hit;
+    quickPick.onDidChangeActive(([activeItem]) => {
+      if (!activeItem?.hit) return;
+      const range = getKeyRange(activeItem.hit);
+      editor.setDecorations(lineDecoration, [range]);
+      editor.setDecorations(keyDecoration, [range]);
+      editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    }),
+    quickPick.onDidAccept(() => {
+      const hit = quickPick.activeItems[0]?.hit;
       if (!hit) return;
-      accepted = true;
-      clear();
-      editor.selection = new vscode.Selection(range(hit).start, range(hit).end);
-      editor.revealRange(range(hit), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
-      picker.hide();
+      isAccepted = true;
+      clearPreview();
+      const range = getKeyRange(hit);
+      editor.selection = new vscode.Selection(range.start, range.end);
+      editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+      quickPick.hide();
     }),
-    picker.onDidHide(() => {
-      if (!accepted) restore();
-      requestId++; // drop an answer that is still on its way
-      probe.picker = undefined;
-      subs.forEach((s) => s.dispose());
-      picker.dispose();
+    quickPick.onDidHide(() => {
+      if (!isAccepted) restoreEditor();
+      latestSearchId++; // Ignore a response that is still on its way.
+      testApi.quickPick = undefined;
+      subscriptions.forEach((subscription) => subscription.dispose());
+      quickPick.dispose();
     }),
   ];
-  picker.show();
-  // Index now, so that the first keystroke finds it ready.
-  load(editor.document);
+  quickPick.show();
+  // Start indexing now, so that the index is ready when the user types.
+  indexDocument(editor.document);
 }
 
-function item(hit: Match): Item {
-  // The end of a path says the most, and Quick Pick cuts off the right side: put the key first.
-  const p = hit.path.replace(/^\./, '');
-  const at = /(?:"[^"]*"|[^."[\]]+)(?:\[\d+\])*$/.exec(p)?.index ?? 0;
+function getKeyRange(hit: ResourceHit): vscode.Range {
+  return new vscode.Range(hit.line, hit.startCharacter, hit.line, hit.endCharacter);
+}
+
+/**
+ * Creates the row for a hit.
+ *
+ * The key comes first and its parent path second. VS Code cuts off long rows on the right, and
+ * the key is the most useful part of a path.
+ */
+function createHitItem(hit: ResourceHit): HitItem {
+  const path = hit.path.replace(/^\./, '');
+  const keyStart = /(?:"[^"]*"|[^."[\]]+)(?:\[\d+\])*$/.exec(path)?.index ?? 0;
+  const parentPath = path.slice(0, keyStart).replace(/\.$/, '');
   return {
-    label: p.slice(at),
-    description: [p.slice(0, at).replace(/\.$/, ''), hit.resource, `line ${hit.line + 1}`].filter(Boolean).join('  ·  '),
-    alwaysShow: true, // the engine already filtered; VS Code must not filter again
+    label: path.slice(keyStart),
+    description: [parentPath, hit.resource, `line ${hit.line + 1}`].filter(Boolean).join('  ·  '),
+    alwaysShow: true, // Without this, VS Code hides rows that do not contain the typed text.
     hit,
   };
 }

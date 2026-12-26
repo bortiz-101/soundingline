@@ -1,4 +1,8 @@
-// engine is the phase 0 spike server: JSON-RPC 2.0 with Content-Length frames on stdio.
+// Command engine is the Go engine of the phase 0 comparison.
+//
+// It reads JSON-RPC 2.0 requests from standard input and writes responses to
+// standard output. Each message starts with a Content-Length header. Log messages
+// go to standard error.
 package main
 
 import (
@@ -32,11 +36,14 @@ type request struct {
 	Params json.RawMessage `json:"params"`
 }
 
+// change replaces a range of a document. Lines count from 0, and columns are
+// UTF-16 code units.
 type change struct {
-	StartLine, StartChar, EndLine, EndChar int32
-	Text                                   string
+	StartLine, StartCharacter, EndLine, EndCharacter int32
+	Text                                             string
 }
 
+// params holds the parameters of all methods. Each method uses some of them.
 type params struct {
 	DocumentID string
 	Version    int
@@ -44,13 +51,14 @@ type params struct {
 	Text       string
 	Changes    []change
 	Query      string
-	Wait       bool
+	Wait       bool // wait until Version is indexed
 	Root       string
 	Paths      []string
-	Workers    int
-	ID         int64
+	Workers    int   // files to process at the same time, or 0 for one per CPU thread
+	ID         int64 // request to cancel
 }
 
+// document is an open document. Its text can be newer than its index.
 type document struct {
 	mu       sync.Mutex
 	cond     *sync.Cond
@@ -59,16 +67,16 @@ type document struct {
 	lines    []int32
 	version  int
 	building bool
-	index    *scan.Index // latest finished index, for indexVersion
-	indexVer int
+	index    *scan.Index // newest finished index
+	indexVer int         // document version of index
 	scanMs   float64
 }
 
 type server struct {
 	out     *bufio.Writer
 	outMu   sync.Mutex
-	docs    map[string]*document // reader goroutine only
-	cancels sync.Map             // request id -> *atomic.Bool
+	docs    map[string]*document // used only by the goroutine that reads requests
+	cancels sync.Map             // maps a request ID to its *atomic.Bool
 	root    *os.Root
 	filesMu sync.Mutex
 	files   []file
@@ -104,7 +112,8 @@ func main() {
 	}
 }
 
-// readFrame reads one message. X-Raw-Length bytes of UTF-8 text may follow the JSON body.
+// readFrame reads one message. If the header contains X-Raw-Length, that many
+// bytes of document text follow the JSON body.
 func readFrame(in *bufio.Reader) (body, raw []byte, err error) {
 	n, rawN := -1, 0
 	for {
@@ -152,11 +161,14 @@ func (s *server) reply(id int64, result any) {
 	s.out.Flush()
 }
 
+// m is the result of a request.
 type m = map[string]any
 
+// ms returns the milliseconds since t.
 func ms(t time.Time) float64 { return float64(time.Since(t).Microseconds()) / 1000 }
 
-// handle runs on the reader goroutine; slow work moves to its own goroutine.
+// handle runs one request and returns false after a shutdown request. Slow work
+// runs in its own goroutine, so that a cancel request can still be read.
 func (s *server) handle(r request, p params, raw []byte) bool {
 	cancel := new(atomic.Bool)
 	background := func(f func() any) {
@@ -241,7 +253,8 @@ func (s *server) handle(r request, p params, raw []byte) bool {
 	return true
 }
 
-// build scans until the index matches the newest text. The caller sets building.
+// build scans the document until the index matches its newest text. It returns
+// false if the scan was cancelled. The caller must set building first.
 func (d *document) build(cancel *atomic.Bool) bool {
 	for {
 		d.mu.Lock()
@@ -266,10 +279,11 @@ func (d *document) build(cancel *atomic.Bool) bool {
 	}
 }
 
-// apply replaces a range in a fresh copy: older indexes keep their own source.
+// apply applies a change to a copy of the text. A finished index keeps using the
+// old text.
 func (d *document) apply(c change) {
 	x := scan.Index{Src: d.src, Lines: d.lines}
-	a, b := query.Offset(&x, c.StartLine, c.StartChar), query.Offset(&x, c.EndLine, c.EndChar)
+	a, b := query.Offset(&x, c.StartLine, c.StartCharacter), query.Offset(&x, c.EndLine, c.EndCharacter)
 	src := make([]byte, 0, len(d.src)+len(c.Text)-int(b-a))
 	src = append(append(append(src, d.src[:a]...), c.Text...), d.src[b:]...)
 	lines := make([]int32, 0, len(d.lines)+strings.Count(c.Text, "\n"))
@@ -286,6 +300,7 @@ func (d *document) apply(c change) {
 	d.src, d.lines = src, lines
 }
 
+// indexFiles reads and indexes workspace files.
 func (s *server) indexFiles(p params, cancel *atomic.Bool) any {
 	workers := p.Workers
 	if workers <= 0 {
@@ -309,7 +324,7 @@ func (s *server) indexFiles(p params, cancel *atomic.Bool) any {
 				if !ok {
 					return
 				}
-				x.Lines = nil // hits carry their own line numbers
+				x.Lines = nil // a search does not need line starts
 				x.Recs = append(make([]scan.Record, 0, len(x.Recs)), x.Recs...)
 				files[i] = file{p.Paths[i], x}
 			}
@@ -329,6 +344,7 @@ func (s *server) indexFiles(p params, cancel *atomic.Bool) any {
 	return m{"records": n}
 }
 
+// read returns the contents of a file inside the workspace root.
 func (s *server) read(path string) ([]byte, error) {
 	f, err := s.root.Open(path)
 	if err != nil {
@@ -347,6 +363,7 @@ func (s *server) read(path string) ([]byte, error) {
 	return b, err
 }
 
+// searchFiles searches the files that indexFiles indexed.
 func (s *server) searchFiles(p params, cancel *atomic.Bool) any {
 	s.filesMu.Lock()
 	files := s.files
@@ -365,7 +382,8 @@ func (s *server) searchFiles(p params, cancel *atomic.Bool) any {
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Go(func() {
-			left := maxHits // files come in order, so a worker's first maxHits are enough
+			// Each worker gets files in order, so its first maxHits hits are enough.
+			left := maxHits
 			for !cancel.Load() {
 				i := int(next.Add(1)) - 1
 				if i >= len(files) {
