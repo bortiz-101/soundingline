@@ -1,21 +1,16 @@
 # Soundingline
 
-Structural search for YAML and JSON files in VS Code. It is in development and not released yet.
+Find keys in large YAML and JSON files by path, value or Kubernetes resource, and preview each result as you move through the list.
 
-## Try it
+Soundingline is in development and has not been released. To try it, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-You need Node.js 22 or later to build the extension. Run these commands from the root of the repository, in a terminal on your own computer. The `code` command in a remote terminal cannot open a development window.
+## Find a key
 
-```bash
-npm ci --ignore-scripts && npm run fixtures && npm run build
-code --extensionDevelopmentPath="$PWD" test/fixtures/generated
-```
-
-1. Open `multi-10m.yaml`.
+1. Open a YAML or JSON file.
 2. Open the Command Palette and run **Soundingline: Find Key in Current File**.
-3. Type a query, such as `replicas`, `containers.image`, `image: argo` or `@Deployment spec.**.image`.
+3. Type a key or a path.
 
-Each row shows the key, then its parent path, the Kubernetes resource and the line number.
+Each row shows the key, its parent path, the Kubernetes resource and the line number. Results are in the order of the file.
 
 | Key | Action |
 | --- | --- |
@@ -23,15 +18,35 @@ Each row shows the key, then its parent path, the Kubernetes resource and the li
 | Enter | Moves the cursor to the result |
 | Escape | Returns to the original cursor and scroll position |
 
+## Query syntax
+
+| Query | Finds |
+| --- | --- |
+| `replicas` | Any key that contains "replicas" |
+| `spec.replicas` | `replicas` directly under any `spec` |
+| `.spec.replicas` | The same path, but only from the top of a document |
+| `containers.image` | `image` in every container. List items need no number. |
+| `containers[0].image` | `image` in the first container |
+| `spec.*.metadata` | `metadata` with exactly one key between it and `spec` |
+| `spec.**.image` | `image` at any depth under `spec` |
+| `labels."app.kubernetes.io/name"` | A key that contains dots |
+| `image: nginx` | `image` keys whose value contains "nginx" |
+| `@Deployment/web spec.replicas` | A path in one Kubernetes resource |
+| `@Deployment spec.**.image` | A path in every resource of one kind |
+
+- The last part of a path can be incomplete. The other parts must match a whole key.
+- Upper and lower case are treated as equal unless the path or value contains a capital letter.
+
 ## Limits
 
-- Files over 50 MB are not supported.
-- Every edit indexes the whole file again.
-- Results are in file order.
-- A search cannot be cancelled, and paths cannot be copied.
+- Files over 50 MB are not supported, because VS Code does not share them with extensions.
+- At most 200 results are shown. The title of the list gives the total.
+- Helm templates are skipped without being understood, so results in those files are approximate.
 
-## Test it
+## Privacy
 
-Create the fixtures with `npm run fixtures`, then run `npm test`. The tests run in your installed copy of VS Code, without a window and with a temporary profile.
+Soundingline searches on the machine where your files are. It does not use the network or collect data.
 
-VS Code does not tell extensions which letters it highlights in the list, so check that yourself.
+## License
+
+[Apache 2.0](LICENSE)
