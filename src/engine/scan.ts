@@ -225,7 +225,7 @@ class Scanner {
   }
 
   private shouldStop(): boolean {
-    if (this.isCancelled !== undefined && this.isCancelled()) this.isStopped = true;
+    if (this.isCancelled?.()) this.isStopped = true;
     return this.isStopped;
   }
 

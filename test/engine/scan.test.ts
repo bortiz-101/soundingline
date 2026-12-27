@@ -29,7 +29,7 @@ function listKeysWithYaml(text: string): Hit[] {
   const lineCounter = new LineCounter();
   const hits: Hit[] = [];
   const visit = (node: unknown, path: string): void => {
-    if (isSeq(node)) node.items.forEach((item, i) => visit(item, `${path}[${i}]`));
+    if (isSeq(node)) for (const [i, item] of node.items.entries()) visit(item, `${path}[${i}]`);
     if (!isMap(node)) return;
     for (const { key, value } of node.items) {
       let [start, end] = isCollection(key) ? [0, 0] : (key as Scalar).range!;

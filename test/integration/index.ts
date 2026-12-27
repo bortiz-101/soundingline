@@ -82,7 +82,7 @@ spec:
 `;
 
 /** Tests by name. A returned string is added to the log. */
-const tests: Record<string, () => Promise<string | void>> = {
+const tests: Record<string, () => Promise<unknown>> = {
   async 'results show the key, path, resource and line'() {
     await openText(sampleText);
     const quickPick = await openQuickPick();

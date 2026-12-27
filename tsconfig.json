@@ -4,11 +4,12 @@
     "module": "preserve",
     "moduleResolution": "bundler",
     "strict": true,
+    "resolveJsonModule": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true,
     "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["src", "test", "benchmarks"]
+  "include": ["src", "test", "benchmarks", "scripts"]
 }

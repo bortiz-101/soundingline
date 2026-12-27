@@ -27,6 +27,8 @@ code --extensionDevelopmentPath="$PWD" test/fixtures/generated
 | Command | What it does |
 | --- | --- |
 | `npm run typecheck` | Checks the types |
+| `npm run lint` | Finds common mistakes |
+| `npm run check-imports` | Checks that the extension only uses the modules it is allowed to |
 | `npm run test:engine` | Tests the scanner and the queries |
 | `npm run test:integration` | Tests the extension in your installed copy of VS Code |
 | `npm test` | Runs both sets of tests |
@@ -50,6 +52,7 @@ The integration tests use a temporary profile and open no window. They look for 
 | `src/engine/query.ts` | Reads a query and finds the keys that match |
 | `test/engine/`, `test/integration/` | Tests without and with VS Code |
 | `test/fixtures/` | Test files and the script that builds them |
+| `scripts/` | Checks of the source code |
 | `benchmarks/` | Performance measurements |
 
 Files in `src/engine/` do not import `vscode`, so they can be tested without it.

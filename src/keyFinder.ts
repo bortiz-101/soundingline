@@ -127,7 +127,7 @@ export class KeyFinder implements vscode.Disposable {
         if (!isAccepted) restoreEditor();
         latestSearch++; // Ignore results that are still on their way.
         this.quickPick = undefined;
-        subscriptions.forEach((subscription) => subscription.dispose());
+        for (const subscription of subscriptions) subscription.dispose();
         quickPick.dispose();
       }),
     ];
