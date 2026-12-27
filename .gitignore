@@ -4,3 +4,4 @@ out/
 *.vsix
 test/fixtures/.downloads/
 test/fixtures/generated/
+fuzz-failure.*

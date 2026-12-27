@@ -10,6 +10,7 @@ Run `npm run fixtures` to create the fixtures in `test/fixtures/generated/`. The
 | [Istio](https://github.com/istio/istio) `crd-all.gen.yaml` | 1.32.2 | Apache-2.0 | 10 MB multi-document, workspace |
 | [Kubernetes](https://github.com/kubernetes/kubernetes) `swagger.json` | v1.38.0 | Apache-2.0 | 50 MB JSON |
 | [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts) chart | 96.9.6 | Apache-2.0 | Raw Helm templates |
+| [YAML test suite](https://github.com/yaml/yaml-test-suite) | data-2022-01-17 | MIT | Tests for unusual YAML syntax |
 | `torture.yaml` | in this repository | Apache-2.0 | Quoted keys, flow collections, multi-line text, block scalars, anchors |
 
 Some fixtures are not the published files. The script creates them as follows:
