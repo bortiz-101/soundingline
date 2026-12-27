@@ -1,0 +1,65 @@
+{
+  "name": "soundingline",
+  "displayName": "Soundingline",
+  "description": "Find keys by path, value and Kubernetes resource in large YAML and JSON files.",
+  "publisher": "BrianOrtiz",
+  "version": "0.0.1",
+  "private": true,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bortiz-101/soundingline.git"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "yaml",
+    "json",
+    "kubernetes",
+    "helm",
+    "search"
+  ],
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "type": "module",
+  "main": "./dist/extension.cjs",
+  "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": true
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "soundingline.find",
+        "title": "Find Key in Current File",
+        "category": "Soundingline"
+      }
+    ]
+  },
+  "scripts": {
+    "fixtures": "node test/fixtures/generate.ts",
+    "build": "esbuild src/extension.ts src/engine/worker.ts --bundle --platform=node --format=cjs --out-extension:.js=.cjs --target=node22 --external:vscode --sourcemap --outdir=dist --entry-names=[name]",
+    "vscode:prepublish": "npm run build",
+    "typecheck": "tsc",
+    "pretest:integration": "npm run build && esbuild test/integration/index.ts --bundle --platform=node --format=cjs --target=node22 --external:vscode --outfile=out/integration.cjs",
+    "test:engine": "node --test \"test/engine/*.test.ts\"",
+    "test:integration": "node test/integration/run.ts",
+    "test": "npm run test:engine && npm run test:integration",
+    "bench": "node benchmarks/engine.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/vscode": "1.100",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "yaml": "^2.9.1"
+  }
+}
