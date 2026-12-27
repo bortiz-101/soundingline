@@ -4,7 +4,10 @@
  * @module
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { Query } from '../../src/engine/query.ts';
 import { scan } from '../../src/engine/scan.ts';
 
@@ -48,10 +51,15 @@ const cases: [query: string, description: string, paths: string[]][] = [
   ['spec.template.**.image', 'any number of keys in between', [`${web}[0].image`, `${web}[1].image`]],
   ['spec.**.replicas', 'also no keys in between', ['.spec.replicas', '.spec.replicas', '.spec.minReplicas', '.data.spec.replicas']],
   ['labels."app.kubernetes.io/name"', 'a key that contains dots', ['.metadata.labels."app.kubernetes.io/name"']],
+  ['app.kubernetes.io/name', 'the same key without quotes', ['.metadata.labels."app.kubernetes.io/name"']],
+  ['labels.app.kubernetes.io/name: web', 'the same key after another key', ['.metadata.labels."app.kubernetes.io/name"']],
+  ['.app.kubernetes.io/name', 'a key without quotes only at the top', []],
   ['image: nginx', 'a key and its value', [`${web}[0].image`]],
   ['containers.image: BUSY', 'a value with capital letters', []],
   ['containers.image: busy', 'a path and a value', [`${web}[1].image`]],
   ['@Deployment/web spec.replicas', 'one resource', ['.spec.replicas']],
+  ['@deployment/WEB replicas', 'a resource name with capital letters', []],
+  ['@deployment/web replicas', 'a resource in lower case', ['.spec.replicas']],
   ['@Deployment spec.**.image', 'all resources of a kind', [`${web}[0].image`, `${web}[1].image`]],
 ];
 
@@ -60,6 +68,16 @@ for (const [query, description, paths] of cases) {
     assert.deepEqual(new Query(query).run(index, 200).hits.map((hit) => hit.path), paths);
   });
 }
+
+test('every path finds its own key again', () => {
+  const text = readFileSync(join(import.meta.dirname, '../fixtures/torture.yaml'), 'utf8')
+    + '---\n\'a"b\': {"c\\\\d": 1, "e\\"f": 2, "*": 3, "@g": 4, "h: i": 5, "": 6, "[0]": 7, "j k": [{l: 8}]}\n';
+  const allKeys = scan(new TextEncoder().encode(text), false);
+  for (const hit of new Query('*').run(allKeys, Infinity).hits) {
+    const found = new Query(hit.path).run(allKeys, Infinity).hits;
+    assert.ok(found.some((other) => isDeepStrictEqual(other, hit)), hit.path);
+  }
+});
 
 test('the limit applies to the hits and not to the total', () => {
   const { hits, total } = new Query('replicas').run(index, 2);

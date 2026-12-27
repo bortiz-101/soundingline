@@ -149,7 +149,7 @@ function getKeyRange(hit: ResourceHit): vscode.Range {
  */
 function createHitItem(hit: ResourceHit): HitItem {
   const path = hit.path.replace(/^\./, '');
-  const keyStart = /(?:"[^"]*"|[^."[\]]+)(?:\[\d+\])*$/.exec(path)?.index ?? 0;
+  const keyStart = /(?:"(?:[^"\\]|\\.)*"|[^."[\]]+)(?:\[\d+\])*$/.exec(path)?.index ?? 0;
   const parentPath = path.slice(0, keyStart).replace(/\.$/, '');
   return {
     label: path.slice(keyStart),

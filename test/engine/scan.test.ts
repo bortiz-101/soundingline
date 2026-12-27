@@ -38,7 +38,7 @@ function listKeysWithYaml(text: string): Hit[] {
         end--;
       }
       const name = text.slice(start, end);
-      const keyPath = `${path}.${name === '' || /[.[\]"*: @]/.test(name) ? `"${name}"` : name}`;
+      const keyPath = `${path}.${name === '' || /[.[\]"\\*: @]/.test(name) ? `"${name.replace(/["\\]/g, '\\$&')}"` : name}`;
       const { line, col } = lineCounter.linePos(start);
       hits.push({ path: keyPath, line: line - 1, startCharacter: col - 1, endCharacter: col - 1 + name.length });
       visit(value, keyPath);

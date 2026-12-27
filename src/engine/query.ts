@@ -48,6 +48,7 @@ export interface QueryResult {
 }
 
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
 const toLowerCase = (char: number): number => (char >= 65 && char <= 90 ? char + 32 : char);
 
@@ -64,10 +65,15 @@ function createSegment(type: number, name = '', itemIndex = 0): Segment {
  * ```
  *
  * The last part of a path matches any key that contains it. The other parts must match a whole
- * key. A query without capital letters ignores case.
+ * key. A query without capital letters ignores case. The same is true for the resource.
+ *
+ * A key that contains dots needs quotes, as in `labels."app.kubernetes.io/name"`. Without quotes,
+ * it is still found if the query has no other results.
  */
 export class Query {
-  private readonly segments: Segment[] = [];
+  private segments: Segment[] = [];
+  /** Number of segments at the end of the path that are plain names, without quotes. */
+  private plainNameCount = 0;
   /** True if the path starts with a dot and must begin at the top of a document. */
   private isRooted = false;
   private readonly ignoresCase: boolean;
@@ -97,6 +103,7 @@ export class Query {
       if (name === '' && !isQuoted) return;
       const type = isQuoted ? SEGMENT_KEY : name === '*' ? SEGMENT_ANY : name === '**' ? SEGMENT_DEEP : SEGMENT_KEY;
       this.segments.push(createSegment(type, name));
+      this.plainNameCount = type === SEGMENT_KEY && !isQuoted ? this.plainNameCount + 1 : 0;
       name = '';
       isQuoted = false;
     };
@@ -104,7 +111,10 @@ export class Query {
       const char = text[i];
       if (char === '"') {
         isQuoted = true;
-        for (i++; i < text.length && text[i] !== '"'; i++) name += text[i];
+        for (i++; i < text.length && text[i] !== '"'; i++) {
+          if (text[i] === '\\') i++; // The next character is part of the name, even if it is a quote.
+          name += text[i] ?? '';
+        }
       } else if (char === '.') {
         if (i === 0) this.isRooted = true;
         finishSegment();
@@ -113,6 +123,7 @@ export class Query {
         const close = text.indexOf(']', i);
         if (close < 0) return;
         this.segments.push(createSegment(SEGMENT_INDEX, '', Number(text.slice(i + 1, close))));
+        this.plainNameCount = 0;
         i = close;
       } else if (char === ':' && text[i + 1] === ' ') {
         finishSegment();
@@ -136,6 +147,20 @@ export class Query {
   run(index: DocumentIndex, limit: number): QueryResult;
   run(index: DocumentIndex, limit: number, isCancelled: IsCancelled): QueryResult | undefined;
   run(index: DocumentIndex, limit: number, isCancelled?: IsCancelled): QueryResult | undefined {
+    const segments = this.segments;
+    let result = this.search(index, limit, isCancelled);
+    // `labels.app.kubernetes.io/name` can also mean one key with dots in its name. Join more and
+    // more of the last parts until something matches.
+    for (let count = 2; result?.total === 0 && count <= this.plainNameCount; count++) {
+      const names = segments.slice(-count).map((segment) => decoder.decode(segment.name));
+      this.segments = [...segments.slice(0, -count), createSegment(SEGMENT_KEY, names.join('.'))];
+      result = this.search(index, limit, isCancelled);
+    }
+    this.segments = segments;
+    return result;
+  }
+
+  private search(index: DocumentIndex, limit: number, isCancelled?: IsCancelled): QueryResult | undefined {
     const hits: Hit[] = [];
     let total = 0, skipsDocument = false;
     for (let record = 0; record < index.recordCount; record++) {
@@ -161,12 +186,12 @@ export class Query {
       if (parent === document) {
         const key = readKey(index, start);
         if (key === 'kind') {
-          if (readUnquotedValue(index, start) !== this.resourceKind) return false;
+          if (!isSameName(readUnquotedValue(index, start), this.resourceKind)) return false;
           hasKind = true;
         }
         if (key === 'metadata') metadata = record;
       } else if (parent === metadata && readKey(index, start) === 'name') {
-        if (this.resourceName !== '' && readUnquotedValue(index, start) !== this.resourceName) return false;
+        if (this.resourceName !== '' && !isSameName(readUnquotedValue(index, start), this.resourceName)) return false;
         hasName = true;
       }
       if (hasKind && hasName) return true;
@@ -243,6 +268,11 @@ export class Query {
   }
 }
 
+/** Compares a name with a searched name. Ignores case if the searched name has no capital letters. */
+function isSameName(name: string, searched: string): boolean {
+  return name === searched || name.toLowerCase() === searched;
+}
+
 /** Returns the closest record that is not a list item, starting with `record` itself. */
 function skipItems({ records }: DocumentIndex, record: number): number {
   while ((records[record * RECORD_SIZE + OFFSET_META] & 255) === KIND_ITEM) record = records[record * RECORD_SIZE + OFFSET_PARENT];
@@ -297,7 +327,7 @@ function formatPath(index: DocumentIndex, record: number): string {
       path = `[${records[start + OFFSET_ITEM_INDEX]}]${path}`;
     } else {
       const key = readKey(index, start);
-      path = `.${key === '' || /[.[\]"*: @]/.test(key) ? `"${key}"` : key}${path}`;
+      path = `.${key === '' || /[.[\]"\\*: @]/.test(key) ? `"${key.replace(/["\\]/g, '\\$&')}"` : key}${path}`;
     }
   }
   return path;
