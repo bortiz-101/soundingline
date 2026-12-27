@@ -67,12 +67,12 @@ export interface Problem {
 /** The result of scanning one file. */
 export interface DocumentIndex {
   /** The scanned text as UTF-8. Records point into it. */
-  source: Uint8Array;
+  source: Uint8Array<ArrayBuffer>;
   /** Record storage. It can be longer than the records in use, so stop at `recordCount`. */
-  records: Int32Array;
+  records: Int32Array<ArrayBuffer>;
   recordCount: number;
   /** Byte position of the start of each line. */
-  lineStarts: Int32Array;
+  lineStarts: Int32Array<ArrayBuffer>;
   /** The first 1,000 problems. */
   problems: Problem[];
   /** True if the text contains `{{ }}` templates, which are skipped without being understood. */
@@ -134,7 +134,7 @@ const FLOW_ITEM_COUNT = 4;
 const isBlank = (char: number): boolean => char === SPACE || char === TAB;
 
 /** Finds the byte position of the start of every line. */
-function findLineStarts(source: Uint8Array): Int32Array {
+function findLineStarts(source: Uint8Array): Int32Array<ArrayBuffer> {
   let lineStarts = new Int32Array(Math.floor(source.length / 32) + 16);
   let count = 1; // The first line starts at 0.
   for (let position = 0; position < source.length; position++) {
@@ -157,9 +157,9 @@ function findLineStarts(source: Uint8Array): Int32Array {
  * @param isCancelled - Checked regularly, so that a long scan can stop early.
  * @returns The index, or `undefined` if the scan was cancelled.
  */
-export function scan(source: Uint8Array, isJson: boolean): DocumentIndex;
-export function scan(source: Uint8Array, isJson: boolean, isCancelled: IsCancelled): DocumentIndex | undefined;
-export function scan(source: Uint8Array, isJson: boolean, isCancelled?: IsCancelled): DocumentIndex | undefined {
+export function scan(source: Uint8Array<ArrayBuffer>, isJson: boolean): DocumentIndex;
+export function scan(source: Uint8Array<ArrayBuffer>, isJson: boolean, isCancelled: IsCancelled): DocumentIndex | undefined;
+export function scan(source: Uint8Array<ArrayBuffer>, isJson: boolean, isCancelled?: IsCancelled): DocumentIndex | undefined {
   return new Scanner(source, isJson, isCancelled).run();
 }
 
@@ -170,9 +170,9 @@ export function scan(source: Uint8Array, isJson: boolean, isCancelled?: IsCancel
  * including, `end`. In block content, `end` is the end of the current line.
  */
 class Scanner {
-  private readonly source: Uint8Array;
+  private readonly source: Uint8Array<ArrayBuffer>;
   private readonly isJson: boolean;
-  private readonly lineStarts: Int32Array;
+  private readonly lineStarts: Int32Array<ArrayBuffer>;
   private readonly isCancelled: IsCancelled | undefined;
 
   private records: Int32Array<ArrayBuffer>;
@@ -192,7 +192,7 @@ class Scanner {
   private topFrame = -FRAME_SIZE;
   private flowFrames = new Int32Array(64 * FRAME_SIZE);
 
-  constructor(source: Uint8Array, isJson: boolean, isCancelled: IsCancelled | undefined) {
+  constructor(source: Uint8Array<ArrayBuffer>, isJson: boolean, isCancelled: IsCancelled | undefined) {
     this.source = source;
     this.isJson = isJson;
     this.lineStarts = findLineStarts(source);

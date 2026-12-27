@@ -7,7 +7,7 @@
  * @module
  */
 import * as vscode from 'vscode';
-import type { ResourceHit } from './engine/worker.ts';
+import type { ResourceHit } from './engine/messages.ts';
 import { SearchClient } from './searchClient.ts';
 
 /** VS Code does not share files above this size with extensions. */

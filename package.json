@@ -46,7 +46,7 @@
   },
   "scripts": {
     "fixtures": "node test/fixtures/generate.ts",
-    "build": "esbuild src/extension.ts src/engine/worker.ts --bundle --platform=node --format=cjs --out-extension:.js=.cjs --target=node22 --external:vscode --sourcemap --outdir=dist --entry-names=[name]",
+    "build": "esbuild src/extension.ts src/engine/indexWorker.ts src/engine/queryWorker.ts --bundle --platform=node --format=cjs --out-extension:.js=.cjs --target=node22 --external:vscode --sourcemap --outdir=dist --entry-names=[name]",
     "vscode:prepublish": "npm run build",
     "typecheck": "tsc",
     "pretest:integration": "npm run build && esbuild test/integration/index.ts --bundle --platform=node --format=cjs --target=node22 --external:vscode --outfile=out/integration.cjs",

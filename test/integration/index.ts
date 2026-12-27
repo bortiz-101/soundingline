@@ -157,6 +157,29 @@ const tests: Record<string, () => Promise<string | void>> = {
     await pressEscape();
   },
 
+  async 'a document is found again after searching another one'() {
+    const first = await openText('first: 1\n');
+    for (const [editor, key] of [[first, 'first'], [await openText('second: 1\n'), 'second'], [first, 'first']] as const) {
+      await vscode.window.showTextDocument(editor.document);
+      const quickPick = await openQuickPick();
+      await search(key);
+      assert.equal(quickPick.items[0].label, key);
+      await pressEscape();
+    }
+  },
+
+  // VS Code treats this as closing the document and opening it again with the same version.
+  async 'a document is indexed again when its language changes'() {
+    const { document } = await openText('{"a": 1, //b: 2\n "c": 3}\n');
+    for (const [language, label] of [['yaml', '//b'], ['json', 'No matching keys']]) {
+      await vscode.languages.setTextDocumentLanguage(document, language);
+      const quickPick = await openQuickPick();
+      await search('b');
+      assert.equal(quickPick.items[0].label, label);
+      await pressEscape();
+    }
+  },
+
   async 'time from query to results in a 10 MB file'() {
     await vscode.window.showTextDocument(getWorkspaceFile('multi-10m.yaml'));
     await openQuickPick();

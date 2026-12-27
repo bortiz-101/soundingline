@@ -30,6 +30,7 @@ code --extensionDevelopmentPath="$PWD" test/fixtures/generated
 | `npm run test:engine` | Tests the scanner and the queries |
 | `npm run test:integration` | Tests the extension in your installed copy of VS Code |
 | `npm test` | Runs both sets of tests |
+| `npm run fuzz` | Feeds damaged files to the search engine for 30 seconds |
 | `npm run bench` | Measures the search engine on a 10 MB file |
 
 The integration tests use a temporary profile and open no window. They look for VS Code at `/usr/share/code/code`. Set the `VSCODE` environment variable if yours is somewhere else.
@@ -40,8 +41,11 @@ The integration tests use a temporary profile and open no window. They look for 
 | --- | --- |
 | `src/extension.ts` | Registers the command |
 | `src/keyFinder.ts` | The list, the preview and the messages to the user |
-| `src/searchClient.ts` | Starts the worker thread and sends requests to it |
-| `src/engine/worker.ts` | Receives requests in the worker thread |
+| `src/searchClient.ts` | Starts the two worker threads and sends requests to them |
+| `src/engine/messages.ts` | The messages between the extension and the workers |
+| `src/engine/indexWorker.ts` | Worker thread that indexes documents |
+| `src/engine/queryWorker.ts` | Worker thread that keeps the indexes and answers searches |
+| `src/engine/indexStore.ts` | Limits the memory that indexes use |
 | `src/engine/scan.ts` | Turns text into a list of keys |
 | `src/engine/query.ts` | Reads a query and finds the keys that match |
 | `test/engine/`, `test/integration/` | Tests without and with VS Code |

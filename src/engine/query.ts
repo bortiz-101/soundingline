@@ -279,7 +279,7 @@ function skipItems({ records }: DocumentIndex, record: number): number {
   return record;
 }
 
-/** Decodes part of the source. `TextDecoder` cannot read shared memory, which a second thread will need. */
+/** Decodes part of the source. */
 export function readText({ source }: DocumentIndex, start: number, end: number): string {
   return Buffer.from(source.buffer, source.byteOffset + start, end - start).toString('utf8');
 }

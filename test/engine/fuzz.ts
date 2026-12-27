@@ -44,7 +44,7 @@ function random(limit: number): number {
 }
 
 /** Damages a sample by inserting fragments and removing or copying parts of it. */
-function createInput(): Uint8Array {
+function createInput(): Uint8Array<ArrayBuffer> {
   let input: Uint8Array = samples[random(samples.length)];
   for (let i = random(8); i >= 0; i--) {
     const position = random(input.length + 1), length = random(40);
@@ -54,7 +54,7 @@ function createInput(): Uint8Array {
   return new Uint8Array(input);
 }
 
-function checkInput(source: Uint8Array, isJson: boolean): void {
+function checkInput(source: Uint8Array<ArrayBuffer>, isJson: boolean): void {
   const startTime = performance.now();
   const index = scan(source, isJson);
   for (let record = 0; record < index.recordCount; record++) {
