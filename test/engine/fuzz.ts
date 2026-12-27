@@ -17,6 +17,7 @@ import {
 } from '../../src/engine/scan.ts';
 
 const MAX_MS = 1000;
+const REPORT_INTERVAL_MS = 10 * 60 * 1000;
 const seconds = Number(process.argv[2] ?? 30);
 const seed = Number(process.argv[3] ?? Date.now() % 1_000_000);
 
@@ -36,12 +37,18 @@ const fragments = [
 ].map((text) => Buffer.from(text));
 const queries = ['*', '**.a', '.a[0].b', '@Deployment/web a', 'a: b', '"'].map((text) => new Query(text));
 
-let state = seed;
+// State of the sfc32 generator. Its 128 bits keep a run of many hours from repeating itself.
+let a = seed, b = 0, c = 0, counter = 1;
 /** Returns a number from 0 up to, but not including, `limit`. The same seed gives the same numbers. */
 function random(limit: number): number {
-  state = (Math.imul(state, 1103515245) + 12345) >>> 0;
-  return (state >>> 8) % limit;
+  const result = (a + b + counter) | 0;
+  counter = (counter + 1) | 0;
+  a = b ^ (b >>> 9);
+  b = (c + (c << 3)) | 0;
+  c = (((c << 21) | (c >>> 11)) + result) | 0;
+  return (result >>> 0) % limit;
 }
+for (let i = 0; i < 20; i++) random(1); // Mixes the seed into the whole state.
 
 /** Damages a sample by inserting fragments and removing or copying parts of it. */
 function createInput(): Uint8Array<ArrayBuffer> {
@@ -55,7 +62,8 @@ function createInput(): Uint8Array<ArrayBuffer> {
 }
 
 function checkInput(source: Uint8Array<ArrayBuffer>, isJson: boolean): void {
-  const startTime = performance.now();
+  // Time on the processor, so that other programs do not matter.
+  const start = process.cpuUsage();
   const index = scan(source, isJson);
   for (let record = 0; record < index.recordCount; record++) {
     const read = (offset: number) => index.records[record * RECORD_SIZE + offset];
@@ -66,12 +74,12 @@ function checkInput(source: Uint8Array<ArrayBuffer>, isJson: boolean): void {
     assert.ok(read(OFFSET_KEY_END) <= source.length && read(OFFSET_VALUE_END) <= source.length, 'the record is inside the text');
   }
   for (const query of queries) query.run(index, 200);
-  assert.ok(performance.now() - startTime < MAX_MS, 'the input takes too long');
+  assert.ok(process.cpuUsage(start).user / 1000 < MAX_MS, 'the input takes too long');
 }
 
 console.log(`seed ${seed}, ${seconds} seconds`);
 const endTime = Date.now() + seconds * 1000;
-let inputCount = 0;
+let inputCount = 0, nextReport = Date.now() + REPORT_INTERVAL_MS;
 while (Date.now() < endTime) {
   const input = createInput(), isJson = random(4) === 0;
   try {
@@ -83,5 +91,9 @@ while (Date.now() < endTime) {
     throw error;
   }
   inputCount++;
+  if (Date.now() >= nextReport) {
+    console.log(`${new Date().toISOString()} ${inputCount} inputs passed so far`);
+    nextReport += REPORT_INTERVAL_MS;
+  }
 }
 console.log(`${inputCount} inputs passed`);

@@ -46,8 +46,7 @@ The integration tests use a temporary profile and open no window. They look for 
 | `src/searchClient.ts` | Starts the two worker threads and sends requests to them |
 | `src/engine/messages.ts` | The messages between the extension and the workers |
 | `src/engine/indexWorker.ts` | Worker thread that indexes documents |
-| `src/engine/queryWorker.ts` | Worker thread that keeps the indexes and answers searches |
-| `src/engine/indexStore.ts` | Limits the memory that indexes use |
+| `src/engine/queryWorker.ts` | Worker thread that keeps the index of every open file and answers searches |
 | `src/engine/scan.ts` | Turns text into a list of keys |
 | `src/engine/query.ts` | Reads a query and finds the keys that match |
 | `test/engine/`, `test/integration/` | Tests without and with VS Code |

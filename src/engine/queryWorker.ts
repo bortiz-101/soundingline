@@ -1,11 +1,10 @@
 /**
- * Worker thread that stores indexes and answers searches.
+ * Worker thread that keeps the index of every open document and answers searches.
  *
  * @module
  */
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads';
-import { IndexStore } from './indexStore.ts';
-import type { QueryWorkerMessage, ResourceHit, SearchFileMessage, SearchResponse } from './messages.ts';
+import type { PublishIndexMessage, QueryWorkerMessage, ResourceHit, SearchFileMessage, SearchResponse } from './messages.ts';
 import { Query, readText, type Hit } from './query.ts';
 import {
   KIND_DOCUMENT, OFFSET_KEY_END, OFFSET_KEY_START, OFFSET_LINE, OFFSET_META, OFFSET_PARENT, OFFSET_VALUE_END,
@@ -13,24 +12,23 @@ import {
 } from './scan.ts';
 
 const MAX_HITS = 200;
-/** An index takes two to three times the size of its file, so this fits at least one 50 MB file. */
-const MAX_INDEX_BYTES = 256 * 1024 * 1024;
 
-const indexes = new IndexStore(MAX_INDEX_BYTES);
+/** The newest index of each document. */
+const published = new Map<string, PublishIndexMessage>();
 /** Searches for a version that is not indexed yet. */
 let waitingSearches: SearchFileMessage[] = [];
 
 function handleMessage(message: QueryWorkerMessage): void {
   switch (message.type) {
     case 'index/publish': {
-      indexes.set(message.documentId, message.version, message.index);
+      published.set(message.documentId, message);
       const searches = waitingSearches;
       waitingSearches = [];
       searches.forEach(searchFile);
       break;
     }
     case 'document/close':
-      indexes.delete(message.documentId);
+      published.delete(message.documentId);
       break;
     case 'search/file':
       searchFile(message);
@@ -39,16 +37,14 @@ function handleMessage(message: QueryWorkerMessage): void {
 }
 
 function searchFile(message: SearchFileMessage): void {
-  const entry = indexes.get(message.documentId);
-  if (!entry || entry.version < message.version) {
+  const current = published.get(message.documentId);
+  if (!current || current.version < message.version) {
     waitingSearches.push(message);
     return;
   }
-  const response: SearchResponse = { id: message.id };
-  if (entry.index) {
-    const { hits, total } = new Query(message.query).run(entry.index, MAX_HITS);
-    response.result = { hits: addResources(entry.index, hits), total, isApproximate: entry.index.isApproximate };
-  }
+  const { index } = current;
+  const { hits, total } = new Query(message.query).run(index, MAX_HITS);
+  const response: SearchResponse = { id: message.id, hits: addResources(index, hits), total, isApproximate: index.isApproximate };
   parentPort!.postMessage(response);
 }
 

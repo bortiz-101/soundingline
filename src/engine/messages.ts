@@ -2,10 +2,10 @@
  * Messages between the extension and its two worker threads.
  *
  * ```text
- * extension --- document/open ---> index worker
- *                                       | index/publish
- *                                       v
- * extension <-- SearchResponse --- query worker <--- search/file, document/close --- extension
+ * extension --- document/open, document/close ---> index worker
+ *                                                       | index/publish, document/close
+ *                                                       v
+ * extension --- search/file ---------------------> query worker --- SearchResponse ---> extension
  * ```
  *
  * @module
@@ -32,7 +32,11 @@ export interface PublishIndexMessage {
   index: DocumentIndex;
 }
 
-/** Releases the memory of a document. */
+/**
+ * Releases the memory of a document.
+ *
+ * The index worker passes this on, so that it cannot overtake an index that is still being built.
+ */
 export interface CloseDocumentMessage {
   type: 'document/close';
   documentId: string;
@@ -48,6 +52,9 @@ export interface SearchFileMessage {
   query: string;
 }
 
+/** Messages that the index worker accepts. */
+export type IndexWorkerMessage = OpenDocumentMessage | CloseDocumentMessage;
+
 /** Messages that the query worker accepts. */
 export type QueryWorkerMessage = PublishIndexMessage | CloseDocumentMessage | SearchFileMessage;
 
@@ -57,20 +64,14 @@ export interface ResourceHit extends Hit {
   resource: string;
 }
 
-/** The matches in a document. */
-export interface FileSearchResult {
+/** Reply to a `search/file` message. */
+export interface SearchResponse {
+  /** The ID from the request. */
+  id: number;
   /** The first matches, in file order. */
   hits: ResourceHit[];
   /** Number of matches, including those not in `hits`. */
   total: number;
   /** True if the file contains templates, which can make results incomplete. */
   isApproximate: boolean;
-}
-
-/** Reply to a `search/file` message. */
-export interface SearchResponse {
-  /** The ID from the request. */
-  id: number;
-  /** Not set if the index was removed to save memory. Send the document again to search it. */
-  result?: FileSearchResult;
 }

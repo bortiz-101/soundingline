@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { MessageChannel, Worker, type MessagePort } from 'node:worker_threads';
 import * as vscode from 'vscode';
 import type {
-  CloseDocumentMessage, FileSearchResult, OpenDocumentMessage, SearchFileMessage, SearchResponse,
+  IndexWorkerMessage, SearchFileMessage, SearchResponse,
 } from './engine/messages.ts';
 
 interface SearchWorkers {
@@ -41,7 +41,7 @@ export class SearchClient implements vscode.Disposable {
   private readonly closeSubscription = vscode.workspace.onDidCloseTextDocument((document) => {
     const documentId = document.uri.toString();
     if (!this.sentDocuments.delete(documentId)) return;
-    this.workers?.query.postMessage({ type: 'document/close', documentId } satisfies CloseDocumentMessage);
+    this.workers?.index.postMessage({ type: 'document/close', documentId } satisfies IndexWorkerMessage);
   });
 
   /**
@@ -55,7 +55,7 @@ export class SearchClient implements vscode.Disposable {
     if (sent?.documentVersion === document.version) return sent.version;
     const version = ++this.lastVersion;
     const source = new TextEncoder().encode(document.getText());
-    const message: OpenDocumentMessage = {
+    const message: IndexWorkerMessage = {
       type: 'document/open', documentId, version, isJson: document.languageId.startsWith('json'), source,
     };
     this.getWorkers().index.postMessage(message, [source.buffer]);
@@ -68,17 +68,12 @@ export class SearchClient implements vscode.Disposable {
    *
    * The promise stays pending if a worker stops before the answer arrives.
    */
-  async search(document: vscode.TextDocument, query: string): Promise<FileSearchResult> {
-    const documentId = document.uri.toString();
+  search(document: vscode.TextDocument, query: string): Promise<SearchResponse> {
     const version = this.indexDocument(document);
     const id = ++this.lastRequestId;
-    const message: SearchFileMessage = { type: 'search/file', id, documentId, version, query };
+    const message: SearchFileMessage = { type: 'search/file', id, documentId: document.uri.toString(), version, query };
     this.getWorkers().query.postMessage(message);
-    const { result } = await new Promise<SearchResponse>((resolve) => this.pending.set(id, resolve));
-    if (result) return result;
-    // The index was removed to save memory, so send the text again.
-    if (this.sentDocuments.get(documentId)?.version === version) this.sentDocuments.delete(documentId);
-    return this.search(document, query);
+    return new Promise((resolve) => this.pending.set(id, resolve));
   }
 
   dispose(): void {
