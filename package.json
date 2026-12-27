@@ -49,13 +49,17 @@
     "build": "esbuild src/extension.ts src/engine/worker.ts --bundle --platform=node --format=cjs --out-extension:.js=.cjs --target=node22 --external:vscode --sourcemap --outdir=dist --entry-names=[name]",
     "vscode:prepublish": "npm run build",
     "typecheck": "tsc",
-    "pretest": "npm run build && esbuild test/integration/index.ts --bundle --platform=node --format=cjs --target=node22 --external:vscode --outfile=out/integration.cjs",
-    "test": "node test/integration/run.ts"
+    "pretest:integration": "npm run build && esbuild test/integration/index.ts --bundle --platform=node --format=cjs --target=node22 --external:vscode --outfile=out/integration.cjs",
+    "test:engine": "node --test \"test/engine/*.test.ts\"",
+    "test:integration": "node test/integration/run.ts",
+    "test": "npm run test:engine && npm run test:integration",
+    "bench": "node benchmarks/engine.ts"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
     "@types/vscode": "1.100",
     "esbuild": "^0.28.2",
-    "typescript": "^7.1.2"
+    "typescript": "^7.1.2",
+    "yaml": "^2.9.1"
   }
 }
