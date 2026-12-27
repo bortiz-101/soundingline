@@ -7,11 +7,11 @@ import assert from 'node:assert/strict';
 import { appendFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as vscode from 'vscode';
-import type { TestApi } from '../../src/extension.ts';
+import type { KeyFinder } from '../../src/keyFinder.ts';
 
 const { executeCommand } = vscode.commands;
 
-let testApi: TestApi;
+let keyFinder: KeyFinder;
 
 /** Writes a line that `run.ts` prints after VS Code exits. */
 function log(message: string): void {
@@ -38,18 +38,18 @@ async function waitUntil(description: string, condition: () => unknown): Promise
 /** Runs the command and returns the list that it opens. */
 async function openQuickPick() {
   void executeCommand('soundingline.find');
-  await waitUntil('list is open', () => testApi.quickPick);
+  await waitUntil('list is open', () => keyFinder.quickPick);
   await sleep(150);
-  return testApi.quickPick!;
+  return keyFinder.quickPick!;
 }
 
 /** Enters a query, waits for its results and returns the time they took in milliseconds. */
 async function search(query: string): Promise<number> {
   let elapsedMs: number | undefined;
-  const subscription = testApi.onDidShowResults.event((event) => {
+  const subscription = keyFinder.onDidShowResults((event) => {
     if (event.query === query) elapsedMs = event.elapsedMs;
   });
-  testApi.quickPick!.value = query;
+  keyFinder.quickPick!.value = query;
   await waitUntil(`results for ${query}`, () => elapsedMs !== undefined);
   subscription.dispose();
   await sleep(100); // VS Code reports the selected row a little later.
@@ -58,7 +58,7 @@ async function search(query: string): Promise<number> {
 
 async function pressEscape(): Promise<void> {
   await executeCommand('workbench.action.closeQuickOpen');
-  await waitUntil('list is closed', () => !testApi.quickPick);
+  await waitUntil('list is closed', () => !keyFinder.quickPick);
   await sleep(100);
 }
 
@@ -196,13 +196,13 @@ const tests: Record<string, () => Promise<string | void>> = {
     (vscode.window as { showInformationMessage: unknown }).showInformationMessage = async (message: string) => { messages.push(message); };
     await executeCommand('soundingline.find');
     assert.match(messages.join(), /files over 50 MB are not supported/);
-    assert.equal(testApi.quickPick, undefined);
+    assert.equal(keyFinder.quickPick, undefined);
   },
 };
 
 /** Runs all tests. VS Code calls this function and reports failure if it throws. */
 export async function run(): Promise<void> {
-  testApi = await vscode.extensions.getExtension('BrianOrtiz.soundingline')!.activate();
+  keyFinder = await vscode.extensions.getExtension('BrianOrtiz.soundingline')!.activate();
   log(`VS Code ${vscode.version}`);
   let failureCount = 0;
   for (const [name, test] of Object.entries(tests)) {
@@ -212,7 +212,7 @@ export async function run(): Promise<void> {
     } catch (error) {
       failureCount++;
       log(`FAIL ${name}: ${(error as Error).message}`);
-      testApi.quickPick?.hide();
+      keyFinder.quickPick?.hide();
       await sleep(200);
     }
   }

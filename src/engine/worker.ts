@@ -42,10 +42,10 @@ let index: DocumentIndex;
 
 parentPort!.on('message', (request: WorkerRequest) => {
   if (request.type === 'open') {
-    index = scan(request.source, request.isJson, undefined, (byteLength) => new ArrayBuffer(byteLength))!;
+    index = scan(request.source, request.isJson);
     return;
   }
-  const { hits, total } = new Query(request.query).run(index, MAX_HITS)!;
+  const { hits, total } = new Query(request.query).run(index, MAX_HITS);
   const response: SearchResponse = { id: request.id, hits: addResources(hits), total, isApproximate: index.isApproximate };
   parentPort!.postMessage(response);
 });

@@ -1,8 +1,7 @@
 /**
  * Turns YAML or JSON text into a flat list of records, one for each document, key and list item.
  *
- * All records share one `Int32Array`. That avoids creating an object for every key and lets
- * another worker thread read the result without copying it.
+ * All records share one `Int32Array`, which avoids creating an object for every key.
  *
  * To read a field, add its offset to the start of the record:
  *
@@ -80,13 +79,6 @@ export interface DocumentIndex {
   isApproximate: boolean;
 }
 
-/**
- * Returns a buffer of at least `byteLength` bytes.
- *
- * The buffer can be larger than requested and can contain old data.
- */
-export type Allocate = (byteLength: number) => ArrayBufferLike;
-
 /** Returns true once the caller no longer needs the result. */
 export type IsCancelled = () => boolean;
 
@@ -141,31 +133,13 @@ const FLOW_ITEM_COUNT = 4;
 
 const isBlank = (char: number): boolean => char === SPACE || char === TAB;
 
-/** Creates an array of at least `length` integers. Uses all of the buffer, in whole records. */
-function allocateIntegers(allocate: Allocate, length: number): Int32Array {
-  const buffer = allocate(length * 4);
-  return new Int32Array(buffer, 0, (buffer.byteLength >> 5) * RECORD_SIZE || length);
-}
-
-/**
- * Finds the byte position of the start of every line.
- *
- * @returns The positions, or `undefined` if the work was cancelled.
- */
-export function findLineStarts(source: Uint8Array, allocate: Allocate): Int32Array;
-export function findLineStarts(source: Uint8Array, allocate: Allocate, isCancelled: IsCancelled): Int32Array | undefined;
-export function findLineStarts(source: Uint8Array, allocate: Allocate, isCancelled?: IsCancelled): Int32Array | undefined {
-  let lineStarts = allocateIntegers(allocate, Math.floor(source.length / 32) + 16);
-  lineStarts[0] = 0; // Reused buffers are not cleared, so this must be written.
-  let count = 1;
+/** Finds the byte position of the start of every line. */
+function findLineStarts(source: Uint8Array): Int32Array {
+  let lineStarts = new Int32Array(Math.floor(source.length / 32) + 16);
+  let count = 1; // The first line starts at 0.
   for (let position = 0; position < source.length; position++) {
-    if ((position & 0xfffff) === 0 && isCancelled !== undefined && isCancelled()) return undefined;
     if (source[position] === NEWLINE) {
-      if (count === lineStarts.length) {
-        const larger = allocateIntegers(allocate, lineStarts.length * 2);
-        larger.set(lineStarts);
-        lineStarts = larger;
-      }
+      if (count === lineStarts.length) lineStarts = doubled(lineStarts);
       lineStarts[count++] = position + 1;
     }
   }
@@ -180,19 +154,13 @@ export function findLineStarts(source: Uint8Array, allocate: Allocate, isCancell
  *
  * @param source - The text as UTF-8.
  * @param isJson - True for JSON and JSON with comments. False for YAML.
- * @param lineStarts - Line starts, if the caller already has them.
- * @param allocate - Provides memory for the records.
  * @param isCancelled - Checked regularly, so that a long scan can stop early.
  * @returns The index, or `undefined` if the scan was cancelled.
  */
-export function scan(
-  source: Uint8Array,
-  isJson: boolean,
-  lineStarts: Int32Array | undefined,
-  allocate: Allocate,
-  isCancelled?: IsCancelled,
-): DocumentIndex | undefined {
-  return new Scanner(source, isJson, lineStarts ?? findLineStarts(source, allocate), allocate, isCancelled).run();
+export function scan(source: Uint8Array, isJson: boolean): DocumentIndex;
+export function scan(source: Uint8Array, isJson: boolean, isCancelled: IsCancelled): DocumentIndex | undefined;
+export function scan(source: Uint8Array, isJson: boolean, isCancelled?: IsCancelled): DocumentIndex | undefined {
+  return new Scanner(source, isJson, isCancelled).run();
 }
 
 /**
@@ -205,10 +173,9 @@ class Scanner {
   private readonly source: Uint8Array;
   private readonly isJson: boolean;
   private readonly lineStarts: Int32Array;
-  private readonly allocate: Allocate;
   private readonly isCancelled: IsCancelled | undefined;
 
-  private records: Int32Array;
+  private records: Int32Array<ArrayBuffer>;
   private recordCount = 0;
   private readonly problems: Problem[] = [];
   private isApproximate = false;
@@ -223,20 +190,13 @@ class Scanner {
   private topFrame = -FRAME_SIZE;
   private flowFrames = new Int32Array(64 * FRAME_SIZE);
 
-  constructor(
-    source: Uint8Array,
-    isJson: boolean,
-    lineStarts: Int32Array,
-    allocate: Allocate,
-    isCancelled: IsCancelled | undefined,
-  ) {
+  constructor(source: Uint8Array, isJson: boolean, isCancelled: IsCancelled | undefined) {
     this.source = source;
     this.isJson = isJson;
-    this.lineStarts = lineStarts;
-    this.allocate = allocate;
+    this.lineStarts = findLineStarts(source);
     this.isCancelled = isCancelled;
     // Real manifests have about one record for every 36 bytes. The array grows if that is too few.
-    this.records = allocateIntegers(allocate, (Math.floor(source.length / 36) + 16) * RECORD_SIZE);
+    this.records = new Int32Array((Math.floor(source.length / 36) + 16) * RECORD_SIZE);
   }
 
   run(): DocumentIndex | undefined {
@@ -666,11 +626,7 @@ class Scanner {
       meta |= FLAG_MERGE << 16;
     }
     const start = this.recordCount * RECORD_SIZE;
-    if (start === this.records.length) {
-      const larger = allocateIntegers(this.allocate, this.records.length * 2);
-      larger.set(this.records);
-      this.records = larger;
-    }
+    if (start === this.records.length) this.records = doubled(this.records);
     const records = this.records;
     records[start + OFFSET_PARENT] = parent;
     records[start + OFFSET_KEY_START] = keyStart;

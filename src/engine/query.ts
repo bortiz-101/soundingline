@@ -37,8 +37,6 @@ export interface Hit {
   startCharacter: number;
   /** Column after the key. */
   endCharacter: number;
-  /** Path of the file. Set only by a workspace search. */
-  file?: string;
 }
 
 /** The result of running a query. */
@@ -135,6 +133,8 @@ export class Query {
    * @param isCancelled - Checked regularly, so that a long search can stop early.
    * @returns The result, or `undefined` if the search was cancelled.
    */
+  run(index: DocumentIndex, limit: number): QueryResult;
+  run(index: DocumentIndex, limit: number, isCancelled: IsCancelled): QueryResult | undefined;
   run(index: DocumentIndex, limit: number, isCancelled?: IsCancelled): QueryResult | undefined {
     const hits: Hit[] = [];
     let total = 0, skipsDocument = false;
@@ -249,7 +249,7 @@ function skipItems({ records }: DocumentIndex, record: number): number {
   return record;
 }
 
-/** Decodes part of the source. Uses `Buffer`, because `TextDecoder` does not accept shared memory. */
+/** Decodes part of the source. `TextDecoder` cannot read shared memory, which a second thread will need. */
 export function readText({ source }: DocumentIndex, start: number, end: number): string {
   return Buffer.from(source.buffer, source.byteOffset + start, end - start).toString('utf8');
 }
@@ -301,20 +301,4 @@ function formatPath(index: DocumentIndex, record: number): string {
     }
   }
   return path;
-}
-
-/**
- * Converts an editor position to a byte position.
- *
- * @param line - Line number, counted from 0.
- * @param character - Column in UTF-16 code units.
- */
-export function toByteOffset(source: Uint8Array, lineStarts: Int32Array, line: number, character: number): number {
-  let position = lineStarts[line];
-  while (character > 0 && position < source.length) {
-    const byte = source[position];
-    position += byte < 0x80 ? 1 : byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
-    character -= byte >= 0xf0 ? 2 : 1;
-  }
-  return position;
 }
