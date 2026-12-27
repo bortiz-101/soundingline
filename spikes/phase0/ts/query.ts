@@ -1,8 +1,6 @@
 /**
  * Parses a search query and finds the matching records in an index.
  *
- * This follows the same steps as `../go/query/query.go`.
- *
  * @module
  */
 import {

@@ -1,3 +1,0 @@
-cert-manager-1m.yaml: spike scanner 9.6 5.4 4.4 4.3 4 ms; yaml parseAllDocuments 100.2 74.6 54.9 62 53.6 ms, peak memory +90 MB
-multi-10m.yaml: spike scanner 54.8 46.6 ms; yaml parseAllDocuments 755 675.6 ms, peak memory +194 MB
-openapi-50m.json: spike scanner 240.4 232.4 233.8 ms; jsonc-parser visit (637461 keys) 244.1 338 336.3 ms, peak memory +3 MB

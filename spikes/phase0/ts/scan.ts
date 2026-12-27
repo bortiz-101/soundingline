@@ -1,9 +1,6 @@
 /**
  * Turns YAML or JSON text into a flat list of records, one for each document, key and list item.
  *
- * This is the TypeScript half of the phase 0 comparison. It follows the same steps as
- * `../go/scan/scan.go`, and `parity.ts` checks that both produce identical records.
- *
  * All records share one `Int32Array`. That avoids creating an object for every key and lets
  * another worker thread read the result without copying it.
  *
