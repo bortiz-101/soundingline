@@ -1,5 +1,5 @@
 /**
- * Tests for the prototype. They run inside VS Code and use the real list and editor.
+ * Integration tests. They run inside VS Code and use the real list and editor.
  *
  * @module
  */
@@ -7,13 +7,13 @@ import assert from 'node:assert/strict';
 import { appendFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as vscode from 'vscode';
-import type { TestApi } from '../src/extension.ts';
+import type { TestApi } from '../../src/extension.ts';
 
 const { executeCommand } = vscode.commands;
 
 let testApi: TestApi;
 
-/** Writes a line that `run.mjs` prints after VS Code exits. */
+/** Writes a line that `run.ts` prints after VS Code exits. */
 function log(message: string): void {
   appendFileSync(process.env.SOUNDINGLINE_LOG!, `${message}\n`);
 }
@@ -202,7 +202,7 @@ const tests: Record<string, () => Promise<string | void>> = {
 
 /** Runs all tests. VS Code calls this function and reports failure if it throws. */
 export async function run(): Promise<void> {
-  testApi = await vscode.extensions.getExtension('BrianOrtiz.soundingline-spike-phase1')!.activate();
+  testApi = await vscode.extensions.getExtension('BrianOrtiz.soundingline')!.activate();
   log(`VS Code ${vscode.version}`);
   let failureCount = 0;
   for (const [name, test] of Object.entries(tests)) {

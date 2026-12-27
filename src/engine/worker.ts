@@ -1,17 +1,17 @@
 /**
  * Worker thread that indexes and searches the current file.
  *
- * The prototype uses one thread for everything. The product will use one thread for indexing
- * and another for queries.
+ * One thread does everything for now. A second thread is planned, so that a search does not have
+ * to wait while a file is indexed.
  *
  * @module
  */
 import { parentPort } from 'node:worker_threads';
-import { Query, readText, type Hit } from '../../phase0/ts/query.ts';
+import { Query, readText, type Hit } from './query.ts';
 import {
   KIND_DOCUMENT, OFFSET_KEY_END, OFFSET_KEY_START, OFFSET_LINE, OFFSET_META, OFFSET_PARENT, OFFSET_VALUE_END,
   OFFSET_VALUE_START, RECORD_SIZE, scan, type DocumentIndex,
-} from '../../phase0/ts/scan.ts';
+} from './scan.ts';
 
 /** Messages that the worker accepts. Send `open` before the first `search`. */
 export type WorkerRequest =

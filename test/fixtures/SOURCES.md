@@ -1,6 +1,6 @@
 # Test fixtures
 
-Run `node testdata/generate.mjs` to create the fixtures in `testdata/generated/`. The script downloads the sources below and checks their SHA-256 hashes, which are listed in the script. The fixtures take about 200 MB and are not committed.
+Run `npm run fixtures` to create the fixtures in `test/fixtures/generated/`. The script downloads the sources below and checks their SHA-256 hashes, which are listed in the script. The fixtures take about 200 MB and are not committed.
 
 | Source | Version | License | Used for |
 | --- | --- | --- | --- |

@@ -1,11 +1,13 @@
 /**
- * Builds the test fixtures in `testdata/generated`.
+ * Builds the test fixtures in `test/fixtures/generated`.
  *
- * Usage: `node testdata/generate.mjs`
+ * Usage: `npm run fixtures`
  *
  * The first run downloads the source files, so it needs a network connection. Every source has a
  * fixed version and a SHA-256 hash, so the output is always the same. The script also needs `tar`.
  * See `SOURCES.md` for the origin and license of each source.
+ *
+ * @module
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -56,7 +58,7 @@ const sources = [
 ];
 
 /** Downloads a source unless it is already there, then checks its hash. */
-async function downloadSource({ fileName, url, sha256 }) {
+async function downloadSource({ fileName, url, sha256 }: (typeof sources)[number]): Promise<void> {
   const file = path.join(downloadsFolder, fileName);
   if (!fs.existsSync(file)) {
     const response = await fetch(url);
@@ -67,29 +69,29 @@ async function downloadSource({ fileName, url, sha256 }) {
   if (actual !== sha256) throw new Error(`${fileName}: the SHA-256 hash is ${actual}, but ${sha256} was expected`);
 }
 
-function readSource(fileName) {
+function readSource(fileName: string): string {
   return fs.readFileSync(path.join(downloadsFolder, fileName), 'utf8');
 }
 
-function writeFixture(fileName, text) {
+function writeFixture(fileName: string, text: string): void {
   fs.writeFileSync(path.join(outputFolder, fileName), text);
   console.log(fileName, Buffer.byteLength(text));
 }
 
 /** Splits a YAML source into its documents. Leaves out documents without a `kind`. */
-function readDocuments(fileName) {
+function readDocuments(fileName: string): string[] {
   return readSource(fileName)
     .split(/^---[^\S\n]*\n/m)
     .filter((document) => /^kind:/m.test(document))
     .map(endWithNewline);
 }
 
-const endWithNewline = (text) => text.replace(/\n?$/, '\n');
+const endWithNewline = (text: string): string => text.replace(/\n?$/, '\n');
 
-const joinDocuments = (documents) => documents.map((document) => `---\n${document}`).join('');
+const joinDocuments = (documents: string[]): string => documents.map((document) => `---\n${document}`).join('');
 
 /** Returns documents from the start of the list until they reach the given size. */
-function takeDocuments(documents, minimumSize) {
+function takeDocuments(documents: string[], minimumSize: number): string[] {
   let size = 0;
   return documents.filter((document) => {
     if (size >= minimumSize) return false;
@@ -99,19 +101,19 @@ function takeDocuments(documents, minimumSize) {
 }
 
 /** Workloads such as Deployments and Services, without the much larger custom resource definitions. */
-function writeSmallManifest() {
+function writeSmallManifest(): void {
   const workloads = [...argo, ...certManager, ...prometheus].filter((document) => !/^kind: CustomResourceDefinition/m.test(document));
   writeFixture('manifest-100k.yaml', joinDocuments(takeDocuments(workloads, 100_000)));
 }
 
-function writeMultiDocumentFile() {
+function writeMultiDocumentFile(): void {
   const documents = [...prometheus, ...argo, ...certManager, ...istio, ...oldPrometheus, ...oldPrometheus];
   writeFixture('multi-10m.yaml', joinDocuments(takeDocuments(documents, 10_000_000)));
 }
 
 /** One very large document. Repeats the only version of the Prometheus definition under new names. */
-function writeSingleDocumentFile() {
-  const definition = prometheus.find((document) => /^ {2}name: prometheuses\.monitoring\.coreos\.com$/m.test(document));
+function writeSingleDocumentFile(): void {
+  const definition = prometheus.find((document) => /^ {2}name: prometheuses\.monitoring\.coreos\.com$/m.test(document))!;
   const versionsKey = '\n  versions:\n';
   const versionStart = definition.indexOf(versionsKey) + versionsKey.length;
   const version = definition.slice(versionStart);
@@ -121,19 +123,19 @@ function writeSingleDocumentFile() {
 }
 
 /** The Kubernetes API description, repeated under numbered keys. */
-function writeLargeJson() {
+function writeLargeJson(): void {
   const description = readSource('swagger.json').trim().replace(/\n/g, '\n  ');
-  const entries = [];
+  const entries: string[] = [];
   for (let size = 0; size < 50_000_000; size += description.length) entries.push(`  "copy${entries.length}": ${description}`);
   writeFixture('openapi-50m.json', `{\n${entries.join(',\n')}\n}\n`);
 }
 
 /** The templates of a Helm chart, both as separate files and joined into one. */
-function writeHelmTemplates() {
+function writeHelmTemplates(): void {
   execFileSync('tar', ['-xzf', path.join(downloadsFolder, 'kps.tgz'), '-C', outputFolder]);
   fs.renameSync(path.join(outputFolder, 'kube-prometheus-stack'), path.join(outputFolder, 'helm-chart'));
   const templatesFolder = path.join(outputFolder, 'helm-chart', 'templates');
-  const templates = fs.readdirSync(templatesFolder, { recursive: true })
+  const templates = fs.readdirSync(templatesFolder, { recursive: true, encoding: 'utf8' })
     .filter((fileName) => fileName.endsWith('.yaml'))
     .sort()
     .map((fileName) => endWithNewline(fs.readFileSync(path.join(templatesFolder, fileName), 'utf8')));
@@ -141,11 +143,11 @@ function writeHelmTemplates() {
 }
 
 /** Damages every third document in one of four ways. The other documents stay valid. */
-function writeBrokenFile() {
-  const leaveQuoteOpen = (document) => document.replace(/^( +)name: (.*)$/m, '$1name: "$2');
-  const leaveBracketsOpen = (document) => document.replace(/^metadata:$/m, 'metadata: {name: x, labels: [');
-  const addValueToMapping = (document) => document.replace(/^spec:$/m, 'spec: oops');
-  const cutInHalf = (document) => document.slice(0, Math.floor(document.length / 2));
+function writeBrokenFile(): void {
+  const leaveQuoteOpen = (document: string) => document.replace(/^( +)name: (.*)$/m, '$1name: "$2');
+  const leaveBracketsOpen = (document: string) => document.replace(/^metadata:$/m, 'metadata: {name: x, labels: [');
+  const addValueToMapping = (document: string) => document.replace(/^spec:$/m, 'spec: oops');
+  const cutInHalf = (document: string) => document.slice(0, Math.floor(document.length / 2));
   const damages = [leaveQuoteOpen, leaveBracketsOpen, addValueToMapping, cutInHalf];
   writeFixture('broken-1m.yaml', joinDocuments(certManager.map((document, i) => (
     i % 3 === 1 ? endWithNewline(damages[Math.floor(i / 3) % damages.length](document)) : document
@@ -153,7 +155,7 @@ function writeBrokenFile() {
 }
 
 /** Descriptions in many scripts, with emoji. Uses Windows line endings and a byte order mark. */
-function writeUnicodeFile() {
+function writeUnicodeFile(): void {
   const words = ['設定ファイル', '🚀🧭', 'déjà', '配置', 'клиент', '👩‍💻', 'é', 'plain'];
   let wordCount = 0;
   const createDescription = () => Array.from({ length: 12 }, () => words[wordCount++ % words.length]).join(' ');
@@ -165,7 +167,7 @@ function writeUnicodeFile() {
 }
 
 /** 10,000 files with 100 MB in total. Repeats real documents and gives each one a unique name. */
-function writeWorkspace() {
+function writeWorkspace(): void {
   const documents = [...argo, ...certManager, ...istio, ...prometheus]
     .filter((document) => document.length < 120_000)
     .sort((a, b) => a.length - b.length);

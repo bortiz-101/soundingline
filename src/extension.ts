@@ -1,5 +1,5 @@
 /**
- * Prototype of the search command, built to find out whether the interaction is useful.
+ * Entry point of the extension.
  *
  * It adds one command, "Soundingline: Find Key in Current File". The command opens a list that
  * updates while the user types. Moving through the list shows each result in the editor.
@@ -9,7 +9,7 @@
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import * as vscode from 'vscode';
-import type { ResourceHit, SearchResponse, WorkerRequest } from './worker.ts';
+import type { ResourceHit, SearchResponse, WorkerRequest } from './engine/worker.ts';
 
 /** VS Code does not share files above this size with extensions. */
 const MAX_SHARED_FILE_SIZE = 50 * 1024 * 1024;
@@ -61,7 +61,7 @@ export function activate(context: vscode.ExtensionContext): TestApi {
 /** Sends a message to the worker, and starts the worker if it is not running. */
 function postToWorker(request: WorkerRequest, transfer: ArrayBuffer[] = []): void {
   if (!worker) {
-    worker = new Worker(join(__dirname, 'worker.js'));
+    worker = new Worker(join(__dirname, 'worker.cjs'));
     worker.on('message', (response: SearchResponse) => handleResponse?.(response));
     worker.on('error', () => void vscode.window.showErrorMessage('Soundingline: the search worker stopped. Run the command again.'));
     worker.on('exit', () => {

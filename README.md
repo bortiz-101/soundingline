@@ -1,16 +1,14 @@
-# Phase 1: search with live preview
+# Soundingline
 
-This is a prototype of the search command. It was built to find out whether searching this way is useful. It uses the scanner from phase 0.
-
-This is experimental code. Do not import it from the product.
+Structural search for YAML and JSON files in VS Code. It is in development and not released yet.
 
 ## Try it
 
-You need Node.js 22 or later to build the prototype. Run these commands from the root of the repository, in a terminal on your own computer. The `code` command in a remote terminal cannot open a development window.
+You need Node.js 22 or later to build the extension. Run these commands from the root of the repository, in a terminal on your own computer. The `code` command in a remote terminal cannot open a development window.
 
 ```bash
-(cd spikes/phase1 && npm ci --ignore-scripts && npm run build)
-code --extensionDevelopmentPath="$PWD/spikes/phase1" testdata/generated
+npm ci --ignore-scripts && npm run fixtures && npm run build
+code --extensionDevelopmentPath="$PWD" test/fixtures/generated
 ```
 
 1. Open `multi-10m.yaml`.
@@ -34,6 +32,6 @@ Each row shows the key, then its parent path, the Kubernetes resource and the li
 
 ## Test it
 
-Create the fixtures with `node testdata/generate.mjs`, then run `npm test` in this folder. The tests run in your installed copy of VS Code, without a window and with a temporary profile.
+Create the fixtures with `npm run fixtures`, then run `npm test`. The tests run in your installed copy of VS Code, without a window and with a temporary profile.
 
 VS Code does not tell extensions which letters it highlights in the list, so check that yourself.

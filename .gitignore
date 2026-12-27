@@ -1,4 +1,6 @@
 node_modules/
-testdata/generated/
-testdata/.downloads/
-spikes/phase1/dist/
+dist/
+out/
+*.vsix
+test/fixtures/.downloads/
+test/fixtures/generated/

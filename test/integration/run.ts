@@ -1,21 +1,23 @@
 /**
- * Runs the tests in the installed copy of VS Code.
+ * Runs the integration tests in the installed copy of VS Code.
  *
  * VS Code runs without a window and with a temporary profile, so your own windows and settings
  * are not affected. Set the `VSCODE` environment variable to use a different copy.
+ *
+ * @module
  */
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const extensionFolder = join(import.meta.dirname, '..');
+const extensionFolder = join(import.meta.dirname, '../..');
 const temporaryFolder = mkdtempSync(join(tmpdir(), 'soundingline-'));
 const workspaceFolder = join(temporaryFolder, 'workspace');
 const logFile = join(temporaryFolder, 'result.txt');
 
 /** Creates YAML text of an exact size in MB. Its last key is `lastKey`. */
-function createLargeYaml(megabytes) {
+function createLargeYaml(megabytes: number): string {
   const size = megabytes * 1024 * 1024;
   const group = Array.from({ length: 1000 }, (_, i) => `  key-${i}: some ordinary value\n`).join('');
   const ending = '\nlastKey: found\n';
@@ -27,9 +29,9 @@ function createLargeYaml(megabytes) {
 mkdirSync(workspaceFolder);
 writeFileSync(join(workspaceFolder, 'big-49.yaml'), createLargeYaml(49));
 writeFileSync(join(workspaceFolder, 'big-51.yaml'), createLargeYaml(51));
-copyFileSync(join(extensionFolder, '../../testdata/generated/multi-10m.yaml'), join(workspaceFolder, 'multi-10m.yaml'));
+copyFileSync(join(extensionFolder, 'test/fixtures/generated/multi-10m.yaml'), join(workspaceFolder, 'multi-10m.yaml'));
 
-const env = { ...process.env, SOUNDINGLINE_LOG: logFile };
+const env: NodeJS.ProcessEnv = { ...process.env, SOUNDINGLINE_LOG: logFile };
 delete env.ELECTRON_RUN_AS_NODE;
 const { status, stdout, stderr } = spawnSync(process.env.VSCODE ?? '/usr/share/code/code', [
   workspaceFolder,
@@ -44,7 +46,7 @@ const { status, stdout, stderr } = spawnSync(process.env.VSCODE ?? '/usr/share/c
   `--user-data-dir=${join(temporaryFolder, 'user')}`,
   `--extensions-dir=${join(temporaryFolder, 'extensions')}`,
   `--extensionDevelopmentPath=${extensionFolder}`,
-  `--extensionTestsPath=${join(extensionFolder, 'dist/index.js')}`,
+  `--extensionTestsPath=${join(extensionFolder, 'out/integration.cjs')}`,
 ], { env, encoding: 'utf8', timeout: 90_000 });
 
 try {
