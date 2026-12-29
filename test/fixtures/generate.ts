@@ -78,6 +78,12 @@ function readSource(fileName: string): string {
   return fs.readFileSync(path.join(downloadsFolder, fileName), 'utf8');
 }
 
+/** Unpacks an archive. The paths are relative, because some versions of `tar` read `C:` as the name of a computer. */
+function unpackSource(fileName: string, folder: string, ...options: string[]): void {
+  const archive = path.relative(folder, path.join(downloadsFolder, fileName)).replaceAll('\\', '/');
+  execFileSync('tar', [...options, '-xzf', archive], { cwd: folder });
+}
+
 function writeFixture(fileName: string, text: string): void {
   fs.writeFileSync(path.join(outputFolder, fileName), text);
   console.log(fileName, Buffer.byteLength(text));
@@ -137,7 +143,7 @@ function writeLargeJson(): void {
 
 /** The templates of a Helm chart, both as separate files and joined into one. */
 function writeHelmTemplates(): void {
-  execFileSync('tar', ['-xzf', path.join(downloadsFolder, 'kps.tgz'), '-C', outputFolder]);
+  unpackSource('kps.tgz', outputFolder);
   fs.renameSync(path.join(outputFolder, 'kube-prometheus-stack'), path.join(outputFolder, 'helm-chart'));
   const templatesFolder = path.join(outputFolder, 'helm-chart', 'templates');
   const templates = fs.readdirSync(templatesFolder, { recursive: true, encoding: 'utf8' })
@@ -151,7 +157,8 @@ function writeHelmTemplates(): void {
 function writeYamlTestSuite(): void {
   const folder = path.join(outputFolder, 'yaml-test-suite');
   fs.mkdirSync(folder);
-  execFileSync('tar', ['-xzf', path.join(downloadsFolder, 'yaml-test-suite.tgz'), '-C', folder, '--strip-components=1']);
+  // The excluded folders only contain links to the same tests, and Windows cannot always create links.
+  unpackSource('yaml-test-suite.tgz', folder, '--strip-components=1', '--exclude=*/name', '--exclude=*/tags');
 }
 
 /** Damages every third document in one of four ways. The other documents stay valid. */

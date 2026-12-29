@@ -48,6 +48,12 @@ The path is also a valid query, so you can paste it into the list to find the ke
 - A key that contains dots is also found without quotes, as long as nothing else matches.
 - Inside quotes, write `\"` for a quote and `\\` for a backslash.
 
+## Supported systems
+
+Soundingline needs VS Code 1.100 or later. The same package works on Windows, macOS and Linux.
+
+It also works with Remote SSH, including servers that run Alpine Linux. The search then runs on the server, next to your files. Alpine turns off port forwarding for SSH, which VS Code needs. If you cannot connect, set `AllowTcpForwarding yes` in `/etc/ssh/sshd_config` on the server.
+
 ## Limits
 
 - Files over 50 MB are not supported, because VS Code does not share them with extensions.

@@ -1,0 +1,2 @@
+# Windows also gets the original line endings, because tests compare exact positions.
+* text=auto eol=lf

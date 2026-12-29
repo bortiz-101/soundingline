@@ -30,13 +30,22 @@ code --extensionDevelopmentPath="$PWD" test/fixtures/generated
 | `npm run lint` | Finds common mistakes |
 | `npm run check-imports` | Checks that the extension only uses the modules it is allowed to |
 | `npm run test:engine` | Tests the scanner and the queries |
-| `npm run test:integration` | Tests the extension in your installed copy of VS Code |
+| `npm run test:integration` | Tests the extension in VS Code |
 | `npm test` | Runs both sets of tests |
 | `npm run fuzz` | Feeds damaged files to the search engine for 30 seconds |
+| `npm run package` | Builds `soundingline.vsix`, the package that users install |
 | `npm run bench` | Measures the search engine on a 10 MB file |
 | `npm run bench:edits` | Measures edits and cancellation. Run `npm run build` first. |
 
-The integration tests use a temporary profile and open no window. They look for VS Code at `/usr/share/code/code`. Set the `VSCODE` environment variable if yours is somewhere else.
+The integration tests download VS Code once and use a temporary profile, so they do not change your settings. On Windows and macOS, a window opens during the tests.
+
+| To test | Run |
+| --- | --- |
+| An installed copy of VS Code | `VSCODE=/usr/share/code/code npm run test:integration` |
+| A specific version | `VSCODE_VERSION=1.100.0 npm run test:integration` |
+| The package instead of the source code | `npm run package`, then `npm run test:integration -- soundingline.vsix` |
+
+Every pull request builds the package once and tests it on Linux, Windows and macOS, and in the oldest supported version of VS Code. The engine tests also run on Alpine Linux. See `.github/workflows/ci.yml`.
 
 ## Find your way around
 
@@ -52,6 +61,7 @@ The integration tests use a temporary profile and open no window. They look for 
 | `src/engine/queryWorker.ts` | Worker thread that keeps the index of every open file and answers searches |
 | `src/engine/scan.ts` | Turns text into a list of keys |
 | `src/engine/query.ts` | Reads a query and finds the keys that match |
+| `src/engine/files.ts` | Reads files from disk, but only inside the workspace. The search does not use it yet. |
 | `test/engine/`, `test/integration/` | Tests without and with VS Code |
 | `test/fixtures/` | Test files and the script that builds them |
 | `scripts/` | Checks of the source code |
