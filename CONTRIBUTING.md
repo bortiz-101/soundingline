@@ -9,7 +9,7 @@ npm ci --ignore-scripts
 npm run fixtures
 ```
 
-The second command downloads public manifests and builds about 200 MB of test files. See [SOURCES.md](test/fixtures/SOURCES.md).
+The second command downloads public manifests and builds the test files. See [SOURCES.md](test/fixtures/SOURCES.md).
 
 ## Try your changes
 
@@ -34,8 +34,7 @@ code --extensionDevelopmentPath="$PWD" test/fixtures/generated
 | `npm test` | Runs both sets of tests |
 | `npm run fuzz` | Feeds damaged files to the search engine for 30 seconds |
 | `npm run package` | Builds `soundingline.vsix`, the package that users install |
-| `npm run bench` | Measures the search engine on a 10 MB file |
-| `npm run bench:edits` | Measures edits and cancellation. Run `npm run build` first. |
+| `npm run bench` | Measures searches, edits and cancellation on a 10 MB file. Run `npm run build` first. |
 
 ### Integration tests
 

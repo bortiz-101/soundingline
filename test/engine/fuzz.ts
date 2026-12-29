@@ -17,7 +17,6 @@ import {
 } from '../../src/engine/scan.ts';
 
 const MAX_MS = 1000;
-const REPORT_INTERVAL_MS = 10 * 60 * 1000;
 const seconds = Number(process.argv[2] ?? 30);
 const seed = Number(process.argv[3] ?? Date.now() % 1_000_000);
 
@@ -28,7 +27,7 @@ const samples = [
   readFileSync(join(fixturesFolder, 'generated/helm-templates.yaml')).subarray(0, 8000),
   Buffer.from('{\n  // comment\n  "a": [1, {"b": null}], /* comment */\n  "c": {"d": "e\\"f"}\n}\n'),
   ...readdirSync(suiteFolder, { recursive: true, encoding: 'utf8' })
-    .filter((file) => file.endsWith('in.yaml') && !/^(name|tags)\b/.test(file))
+    .filter((file) => file.endsWith('in.yaml'))
     .map((file) => readFileSync(join(suiteFolder, file))),
 ];
 const fragments = [
@@ -80,7 +79,7 @@ function checkInput(source: Uint8Array<ArrayBuffer>, isJson: boolean): void {
 
 console.log(`seed ${seed}, ${seconds} seconds`);
 const endTime = Date.now() + seconds * 1000;
-let inputCount = 0, nextReport = Date.now() + REPORT_INTERVAL_MS;
+let inputCount = 0;
 while (Date.now() < endTime) {
   const input = createInput(), isJson = random(4) === 0;
   try {
@@ -92,9 +91,5 @@ while (Date.now() < endTime) {
     throw error;
   }
   inputCount++;
-  if (Date.now() >= nextReport) {
-    console.log(`${new Date().toISOString()} ${inputCount} inputs passed so far`);
-    nextReport += REPORT_INTERVAL_MS;
-  }
 }
 console.log(`${inputCount} inputs passed`);

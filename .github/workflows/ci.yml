@@ -81,7 +81,7 @@ jobs:
           VSCODE_VERSION: ${{ matrix.vscode-version }}
       # Only a report. The speed of these computers varies too much to fail a check.
       - name: Measure the speed
-        run: npm run bench && npm run bench:edits
+        run: npm run bench
 
   # VS Code has no desktop version for Alpine Linux, but it runs there as a server for Remote SSH.
   # This job tests everything that does not need a window.
