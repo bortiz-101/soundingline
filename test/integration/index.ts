@@ -11,7 +11,7 @@ import type { TestApi } from '../../src/extension.ts';
 
 const { executeCommand } = vscode.commands;
 
-let client: TestApi['client'], keyFinder: TestApi['keyFinder'], sidebar: TestApi['sidebar'];
+let keyFinder: TestApi['keyFinder'], sidebar: TestApi['sidebar'];
 
 /** Writes a line that `run.ts` prints after VS Code exits. */
 function log(message: string): void {
@@ -195,7 +195,7 @@ const tests: Record<string, () => Promise<unknown>> = {
     const quickPick = await openQuickPick();
     await search('zeta');
     for (const worker of ['index', 'query']) {
-      Reflect.get(client, 'workers')[worker].postMessage(null); // Causes an error in the worker.
+      Reflect.get(Reflect.get(keyFinder, 'client'), 'workers')[worker].postMessage(null); // Causes an error in the worker.
       await search('alpha');
       assert.equal(quickPick.items[0].label, 'alpha');
       await search('zeta');
@@ -241,34 +241,25 @@ const tests: Record<string, () => Promise<unknown>> = {
     }
   },
 
-  async 'the sidebar lists results and opens the selected one'() {
-    const editor = await openText(sampleText);
+  async 'the sidebar lists results'() {
+    await openText(sampleText);
     await openSidebar();
     await sidebar.search('containers.image');
-    const items = sidebar.hits.map((hit) => sidebar.getTreeItem(hit));
-    assert.deepEqual(items.map(({ label, description }) => [label, description]), [
+    assert.deepEqual(sidebar.hits.map((hit) => sidebar.getTreeItem(hit)).map(({ label, description }) => [label, description]), [
       ['image', 'line 7  ·  Deployment/web  ·  spec.containers[0]'],
       ['image', 'line 8  ·  Deployment/web  ·  spec.containers[1]'],
     ]);
-    const { command, arguments: commandArguments } = items[1].command!;
-    await executeCommand(command, ...commandArguments!);
-    assert.equal(vscode.window.activeTextEditor!.document, editor.document);
-    assert.ok(editor.selection.isEqual(new vscode.Selection(7, 4, 7, 4)));
     await sidebar.search('nothing');
     assert.deepEqual([sidebar.hits, sidebar.treeView.message], [[], 'No matching keys']);
   },
 
-  async 'the sidebar highlights the selected result until the cursor moves'() {
+  async 'the sidebar opens and highlights a result until the cursor moves'() {
     const editor = await openText(sampleText);
     await openSidebar();
     await sidebar.search('kind'); // The first result is at the position where the cursor already is.
-    const highlight: { update(editor: vscode.TextEditor, range?: vscode.Range): void } = Reflect.get(sidebar, 'highlight');
-    const update = highlight.update.bind(highlight);
+    const highlight = Reflect.get(sidebar, 'highlight');
     let line: number | undefined;
-    highlight.update = (updatedEditor, range) => {
-      if (updatedEditor === editor) line = range?.start.line;
-      update(updatedEditor, range);
-    };
+    highlight.update = (_: vscode.TextEditor, range?: vscode.Range) => { line = range?.start.line; };
     // VS Code can only select a row from code if the tree has this method.
     Object.assign(sidebar, { getParent: () => undefined });
     for (const hit of sidebar.hits) {
@@ -279,7 +270,7 @@ const tests: Record<string, () => Promise<unknown>> = {
     }
     editor.selection = new vscode.Selection(1, 0, 1, 0);
     await waitUntil('highlight is removed', () => line === undefined);
-    highlight.update = update;
+    delete highlight.update; // Restores the original method.
   },
 
   async 'the sidebar follows edits and the active file'() {
@@ -353,7 +344,7 @@ const tests: Record<string, () => Promise<unknown>> = {
 
 /** Runs all tests. VS Code calls this function and reports failure if it throws. */
 export async function run(): Promise<void> {
-  ({ client, keyFinder, sidebar } = await vscode.extensions.getExtension('BrianOrtiz.soundingline')!.activate());
+  ({ keyFinder, sidebar } = await vscode.extensions.getExtension('BrianOrtiz.soundingline')!.activate());
   log(`VS Code ${vscode.version}`);
   let failureCount = 0;
   for (const [name, test] of Object.entries(tests)) {

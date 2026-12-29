@@ -16,7 +16,6 @@ import { Sidebar } from './sidebar.ts';
 
 /** The parts of the extension that the integration tests use. */
 export interface TestApi {
-  client: SearchClient;
   keyFinder: KeyFinder;
   sidebar: Sidebar;
 }
@@ -44,5 +43,5 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.commands.registerCommand('soundingline.copyPath', () => keyFinder.copyPathAtCursor()),
     vscode.commands.registerCommand('soundingline.copyResultPath', (hit: ResourceHit) => copyPath(hit.path)),
   );
-  return context.extensionMode === vscode.ExtensionMode.Test ? { client, keyFinder, sidebar } : undefined;
+  return context.extensionMode === vscode.ExtensionMode.Test ? { keyFinder, sidebar } : undefined;
 }

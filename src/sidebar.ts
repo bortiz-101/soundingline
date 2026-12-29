@@ -10,7 +10,6 @@
  *
  * @module
  */
-import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import { getSearchableEditor } from './activeFile.ts';
 import { CancellationFlag } from './engine/cancellation.ts';
@@ -128,7 +127,7 @@ export class Sidebar implements vscode.Disposable, vscode.WebviewViewProvider, v
     const [hit] = this.treeView.visible ? this.treeView.selection : [];
     const range = hit && getKeyRange(hit);
     for (const editor of vscode.window.visibleTextEditors) {
-      const isAtKey = range && editor.document === this.searchedDocument && editor.selection.isEmpty && editor.selection.active.isEqual(range.start);
+      const isAtKey = range && editor.document === this.searchedDocument && editor.selection.active.isEqual(range.start);
       this.highlight.update(editor, isAtKey ? range : undefined);
     }
   }
@@ -177,7 +176,7 @@ export class Sidebar implements vscode.Disposable, vscode.WebviewViewProvider, v
  * the page is hidden.
  */
 function createSearchFieldHtml(): string {
-  const nonce = randomBytes(16).toString('base64');
+  const nonce = crypto.randomUUID();
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
