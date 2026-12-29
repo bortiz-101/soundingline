@@ -45,6 +45,8 @@ interface PendingRequest {
   document: vscode.TextDocument;
   content: RequestContent;
   cancellation: CancellationFlag;
+  /** True if the workers already stopped once during this request. */
+  isRetry: boolean;
   resolve: (result: QueryResponse['result']) => void;
   reject: (error: Error) => void;
 }
@@ -52,7 +54,8 @@ interface PendingRequest {
 /**
  * Searches documents in worker threads, so that VS Code stays responsive.
  *
- * The workers start when they are first needed, and again after a crash.
+ * The workers start when they are first needed. If one stops because of an error, both start
+ * again and open requests are repeated once.
  */
 export class SearchClient {
   private readonly workerFolder: string;
@@ -108,7 +111,7 @@ export class SearchClient {
    * Searches the current text of a document.
    *
    * @returns The result, or `undefined` if the search was cancelled or the document has changed since.
-   * @throws If a worker stops during the search.
+   * @throws If a worker stops during the search and again when the search is repeated.
    */
   search(document: vscode.TextDocument, query: string, cancellation: CancellationFlag): Promise<SearchResult | undefined> {
     return this.request(document, { type: 'search/file', query }, cancellation);
@@ -134,7 +137,7 @@ export class SearchClient {
   }
 
   private request(document: vscode.TextDocument, content: RequestContent, cancellation: CancellationFlag): Promise<QueryResponse['result']> {
-    return new Promise((resolve, reject) => this.sendRequest({ document, content, cancellation, resolve, reject }));
+    return new Promise((resolve, reject) => this.sendRequest({ document, content, cancellation, isRetry: false, resolve, reject }));
   }
 
   private sendRequest(request: PendingRequest): void {
@@ -173,11 +176,17 @@ export class SearchClient {
     });
     worker.on('error', () => {}); // The `exit` event follows. Without this listener, the error would reach VS Code.
     worker.on('exit', () => {
-      if (worker === this.workers?.index || worker === this.workers?.query) {
-        for (const request of this.stopWorkers()) request.reject(new Error('the search worker stopped'));
-      }
+      if (worker === this.workers?.index || worker === this.workers?.query) this.restart();
     });
     return worker;
+  }
+
+  /** Repeats the open requests in new workers, which also sends their documents again. */
+  private restart(): void {
+    for (const request of this.stopWorkers()) {
+      if (request.isRetry) request.reject(new Error('the search worker stopped twice'));
+      else this.sendRequest({ ...request, isRetry: true });
+    }
   }
 
   /** Stops both workers, because one is of no use without the other. Returns the open requests. */

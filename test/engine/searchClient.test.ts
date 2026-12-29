@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
+import type { Worker } from 'node:worker_threads';
 import { CancellationFlag } from '../../src/engine/cancellation.ts';
 import { SearchClient } from '../../src/searchClient.ts';
 import { FakeDocument } from './fakeDocument.ts';
@@ -19,6 +20,14 @@ const largeText = Array.from({ length: 300_000 }, (_, i) => `key-${i}: some valu
 
 async function findPaths(document: FakeDocument, query = '*', cancellation = new CancellationFlag()): Promise<string[] | undefined> {
   return (await client.search(document.asDocument, query, cancellation))?.hits.map((hit) => hit.path);
+}
+
+/** The workers are private, because only tests need them. */
+const getWorkers = () => Reflect.get(client, 'workers') as Record<'index' | 'query', Worker>;
+
+/** Makes a worker fail with an error that it does not handle. */
+function crash(worker: 'index' | 'query'): void {
+  getWorkers()[worker].postMessage(null);
 }
 
 test('results are correct after many rapid edits and their undo', async () => {
@@ -89,6 +98,31 @@ test('closing a document ends its searches, and it can be opened again', async (
   client.closeDocument(document.asDocument);
   assert.equal(await search, undefined);
   assert.deepEqual(await findPaths(new FakeDocument('a', 'again: 1\n')), ['.again']);
+});
+
+for (const worker of ['index', 'query'] as const) {
+  test(`searches continue when the ${worker} worker stops`, async () => {
+    const document = new FakeDocument('a', largeText), other = new FakeDocument('other', 'a: 1\n');
+    const cancelled = new CancellationFlag();
+    await findPaths(other);
+    crash(worker);
+    client.changeDocument(other.replace(0, 1, 'b'));
+    const searches = [findPaths(document, 'key-299999'), findPaths(document, 'key', cancelled), findPaths(other)];
+    cancelled.cancel();
+    assert.deepEqual(await Promise.all(searches), [['.key-299999'], undefined, ['.b']]);
+    client.changeDocument(other.replace(0, 1, 'c'));
+    assert.deepEqual(await findPaths(other), ['.c']);
+  });
+}
+
+test('a search fails if the workers stop twice, and the next one works', async () => {
+  const document = new FakeDocument('a', largeText);
+  const search = findPaths(document, 'key-299999');
+  const { index } = getWorkers();
+  crash('index');
+  index.once('exit', () => crash('index')); // The client has started new workers by now.
+  await assert.rejects(search, /stopped twice/);
+  assert.deepEqual(await findPaths(document, 'key-299999'), ['.key-299999']);
 });
 
 test('open searches end when the client is disposed', async () => {

@@ -44,7 +44,7 @@ The integration tests use a temporary profile and open no window. They look for 
 | --- | --- |
 | `src/extension.ts` | Registers the command |
 | `src/keyFinder.ts` | The list, the preview and the messages to the user |
-| `src/searchClient.ts` | Starts the two worker threads, and sends edits and requests to them |
+| `src/searchClient.ts` | Starts the two worker threads, sends edits and requests to them, and starts them again after an error |
 | `src/engine/messages.ts` | The messages between the extension and the workers |
 | `src/engine/cancellation.ts` | Stops work that is no longer needed |
 | `src/engine/textChange.ts` | Applies edits to the text in the index worker |
@@ -73,3 +73,5 @@ The index worker keeps the text of every open file and builds an index after eac
 **Cancellation saves time, but correctness does not depend on it.** Every message has a version number that only goes up. The query worker rejects an index that is older than the one it has, and the client drops an answer for an older text. A cancelled scan returns nothing, so an incomplete index cannot be published.
 
 **A cancelled edit still changes the text.** Only the indexing stops, because the next edit builds on the new text.
+
+**If a worker stops because of an error,** the client starts both again, sends the documents again and repeats the open requests once. If a worker stops again, the user gets a message.

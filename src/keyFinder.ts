@@ -15,7 +15,7 @@ import { SearchClient } from './searchClient.ts';
 const MAX_SHARED_FILE_SIZE = 50 * 1024 * 1024;
 const SUPPORTED_EXTENSIONS = /\.(ya?ml|json|jsonc)$/i;
 const SUPPORTED_LANGUAGES = /^(yaml|jsonc?|helm|dockercompose)$/;
-const WORKER_STOPPED = 'Soundingline: the search worker stopped. Run the command again.';
+const WORKER_STOPPED = 'Soundingline: the search worker stopped twice while it read this file.';
 
 /** A row in the list. The row that reports no matches has no `hit`. */
 interface HitItem extends vscode.QuickPickItem {

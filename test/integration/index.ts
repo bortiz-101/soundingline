@@ -203,6 +203,20 @@ const tests: Record<string, () => Promise<unknown>> = {
     await pressEscape();
   },
 
+  async 'the search continues after a worker stops'() {
+    await openText(sampleText);
+    const quickPick = await openQuickPick();
+    await search('zeta');
+    for (const worker of ['index', 'query']) {
+      Reflect.get(Reflect.get(keyFinder, 'client'), 'workers')[worker].postMessage(null); // Causes an error in the worker.
+      await search('alpha');
+      assert.equal(quickPick.items[0].label, 'alpha');
+      await search('zeta');
+      assert.equal(quickPick.items[0].label, 'zeta');
+    }
+    await pressEscape();
+  },
+
   async 'a document is found again after searching another one'() {
     const first = await openText('first: 1\n');
     for (const [editor, key] of [[first, 'first'], [await openText('second: 1\n'), 'second'], [first, 'first']] as const) {
