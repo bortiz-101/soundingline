@@ -125,6 +125,14 @@ test('a search fails if the workers stop twice, and the next one works', async (
   assert.deepEqual(await findPaths(document, 'key-299999'), ['.key-299999']);
 });
 
+test('the path at a position belongs to the current text', async () => {
+  const document = new FakeDocument('a', 'a: 1\nb: {c: 2}\n');
+  const getPath = () => client.getPathAt(document.asDocument, document.positionAt(document.getText().indexOf('2')));
+  assert.equal(await getPath(), '.b.c');
+  client.changeDocument(document.replace(5, 6, 'd.e'));
+  assert.equal(await getPath(), '."d.e".c');
+});
+
 test('open searches end when the client is disposed', async () => {
   const search = findPaths(new FakeDocument('a', largeText));
   client.dispose();

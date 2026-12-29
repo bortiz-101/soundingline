@@ -10,7 +10,7 @@ import { MessageChannel, Worker, type MessagePort } from 'node:worker_threads';
 import type * as vscode from 'vscode';
 import { CancellationFlag } from './engine/cancellation.ts';
 import type {
-  ChangeDocumentMessage, IndexWorkerMessage, OpenDocumentMessage, QueryRequest, QueryResponse,
+  ChangeDocumentMessage, IndexWorkerMessage, OpenDocumentMessage, PathAtMessage, QueryRequest, QueryResponse,
   SearchFileMessage, SearchResult,
 } from './engine/messages.ts';
 
@@ -38,7 +38,7 @@ interface SentDocument {
 }
 
 /** The part of a request that differs between its types. */
-type RequestContent = Pick<SearchFileMessage, 'type' | 'query'>;
+type RequestContent = Pick<SearchFileMessage, 'type' | 'query'> | Pick<PathAtMessage, 'type' | 'line' | 'character'>;
 
 /** A request that has no response yet. */
 interface PendingRequest {
@@ -114,7 +114,16 @@ export class SearchClient {
    * @throws If a worker stops during the search and again when the search is repeated.
    */
   search(document: vscode.TextDocument, query: string, cancellation: CancellationFlag): Promise<SearchResult | undefined> {
-    return this.request(document, { type: 'search/file', query }, cancellation);
+    return this.request(document, { type: 'search/file', query }, cancellation) as Promise<SearchResult | undefined>;
+  }
+
+  /**
+   * Returns the path of the key at a position, or an empty string if there is none.
+   *
+   * It returns `undefined` and throws in the same cases as `search`.
+   */
+  getPathAt(document: vscode.TextDocument, { line, character }: vscode.Position): Promise<string | undefined> {
+    return this.request(document, { type: 'path/at', line, character }, new CancellationFlag()) as Promise<string | undefined>;
   }
 
   /** Stops the workers. Open requests get `undefined`. */

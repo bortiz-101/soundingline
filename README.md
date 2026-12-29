@@ -18,6 +18,13 @@ Each row shows the key, its parent path, the Kubernetes resource and the line nu
 | Enter | Moves the cursor to the result |
 | Escape | Returns to the original cursor and scroll position |
 
+## Copy a path
+
+- In the list, select the copy button of a row.
+- In the editor, put the cursor on a key or its value and run **Soundingline: Copy Path at Cursor**.
+
+You can paste the path into the search to find the same key again.
+
 ## Query syntax
 
 | Query | Finds |

@@ -6,7 +6,7 @@
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads';
 import { createCancellationCheck } from './cancellation.ts';
 import type { PublishIndexMessage, QueryRequest, QueryResponse, QueryWorkerMessage, ResourceHit } from './messages.ts';
-import { Query, readText, type Hit } from './query.ts';
+import { findPathAt, Query, readText, type Hit } from './query.ts';
 import {
   KIND_DOCUMENT, OFFSET_KEY_END, OFFSET_KEY_START, OFFSET_LINE, OFFSET_META, OFFSET_PARENT, OFFSET_VALUE_END,
   OFFSET_VALUE_START, RECORD_SIZE, type DocumentIndex,
@@ -51,6 +51,10 @@ function answer(request: QueryRequest): void {
     return;
   }
   const { index, version } = current;
+  if (request.type === 'path/at') {
+    respond({ id, documentId, version, result: findPathAt(index, request.line, request.character) });
+    return;
+  }
   const found = new Query(request.query).run(index, MAX_HITS, createCancellationCheck(request.cancellation));
   const result = found && { hits: addResources(index, found.hits), total: found.total, isApproximate: index.isApproximate };
   respond({ id, documentId, version, result });

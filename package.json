@@ -41,6 +41,11 @@
         "command": "soundingline.find",
         "title": "Find Key in Current File",
         "category": "Soundingline"
+      },
+      {
+        "command": "soundingline.copyPath",
+        "title": "Copy Path at Cursor",
+        "category": "Soundingline"
       }
     ]
   },

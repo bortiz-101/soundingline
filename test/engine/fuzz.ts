@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Query } from '../../src/engine/query.ts';
+import { findPathAt, Query } from '../../src/engine/query.ts';
 import {
   OFFSET_KEY_END, OFFSET_KEY_START, OFFSET_LINE, OFFSET_PARENT, OFFSET_VALUE_END, OFFSET_VALUE_START, RECORD_SIZE, scan,
 } from '../../src/engine/scan.ts';
@@ -74,6 +74,7 @@ function checkInput(source: Uint8Array<ArrayBuffer>, isJson: boolean): void {
     assert.ok(read(OFFSET_KEY_END) <= source.length && read(OFFSET_VALUE_END) <= source.length, 'the record is inside the text');
   }
   for (const query of queries) query.run(index, 200);
+  findPathAt(index, random(index.lineStarts.length), random(20));
   assert.ok(process.cpuUsage(start).user / 1000 < MAX_MS, 'the input takes too long');
 }
 

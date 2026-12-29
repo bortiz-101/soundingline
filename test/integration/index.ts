@@ -217,6 +217,20 @@ const tests: Record<string, () => Promise<unknown>> = {
     await pressEscape();
   },
 
+  async 'a copied path finds the same key again'() {
+    const editor = await openText(sampleText);
+    const position = editor.document.positionAt(sampleText.indexOf('alpha'));
+    editor.selection = new vscode.Selection(position, position);
+    await executeCommand('soundingline.copyPath');
+    const path = await vscode.env.clipboard.readText();
+    assert.equal(path, '.spec."a.b".alpha');
+    const quickPick = await openQuickPick();
+    await search(path);
+    assert.deepEqual(quickPick.items.map((item) => item.hit!.line), [position.line]);
+    assert.equal(quickPick.items[0].buttons![0].tooltip, 'Copy Path');
+    await pressEscape();
+  },
+
   async 'a document is found again after searching another one'() {
     const first = await openText('first: 1\n');
     for (const [editor, key] of [[first, 'first'], [await openText('second: 1\n'), 'second'], [first, 'first']] as const) {

@@ -5,7 +5,7 @@
  * extension --- document/open, document/change, document/close ---> index worker
  *                                                       | index/publish, document/close
  *                                                       v
- * extension --- search/file ---------------------> query worker --- QueryResponse ---> extension
+ * extension --- search/file, path/at ------------> query worker --- QueryResponse ---> extension
  * ```
  *
  * A message that starts long work carries the memory of a cancellation flag, see `cancellation.ts`.
@@ -75,11 +75,19 @@ export interface SearchFileMessage extends QueryMessage {
   query: string;
 }
 
+/** Asks for the path of the key at a position. The result is a string, which is empty if there is no key. */
+export interface PathAtMessage extends QueryMessage {
+  type: 'path/at';
+  line: number;
+  /** Column in UTF-16 code units. */
+  character: number;
+}
+
 /** Messages that the index worker accepts. */
 export type IndexWorkerMessage = OpenDocumentMessage | ChangeDocumentMessage | CloseDocumentMessage;
 
 /** Messages that get a `QueryResponse`. */
-export type QueryRequest = SearchFileMessage;
+export type QueryRequest = SearchFileMessage | PathAtMessage;
 
 /** Messages that the query worker accepts. */
 export type QueryWorkerMessage = PublishIndexMessage | CloseDocumentMessage | QueryRequest;
@@ -108,5 +116,5 @@ export interface QueryResponse {
   /** The version that was searched. It can be newer than the requested one. */
   version: number;
   /** Not set if the request was cancelled or its document was closed. */
-  result?: SearchResult;
+  result?: SearchResult | string;
 }

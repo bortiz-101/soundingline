@@ -1,8 +1,8 @@
 /**
- * The "Find Key in Current File" command.
+ * The "Find Key in Current File" and "Copy Path at Cursor" commands.
  *
- * The command opens a list that updates while the user types. Moving through the list shows each
- * result in the editor.
+ * The first one opens a list that updates while the user types. Moving through the list shows
+ * each result in the editor.
  *
  * @module
  */
@@ -16,6 +16,8 @@ const MAX_SHARED_FILE_SIZE = 50 * 1024 * 1024;
 const SUPPORTED_EXTENSIONS = /\.(ya?ml|json|jsonc)$/i;
 const SUPPORTED_LANGUAGES = /^(yaml|jsonc?|helm|dockercompose)$/;
 const WORKER_STOPPED = 'Soundingline: the search worker stopped twice while it read this file.';
+
+const copyButton: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('copy'), tooltip: 'Copy Path' };
 
 /** A row in the list. The row that reports no matches has no `hit`. */
 interface HitItem extends vscode.QuickPickItem {
@@ -50,6 +52,19 @@ export class KeyFinder implements vscode.Disposable {
     this.lineDecoration.dispose();
     this.keyDecoration.dispose();
     this.showResultsEmitter.dispose();
+  }
+
+  /** Copies the path of the key at the cursor. It can be pasted into the list to find the key again. */
+  async copyPathAtCursor(): Promise<void> {
+    const editor = await getSupportedEditor();
+    if (!editor) return;
+    try {
+      const path = await this.client.getPathAt(editor.document, editor.selection.active);
+      if (path) await copyPath(path);
+      else if (path === '') void vscode.window.showInformationMessage('Soundingline: there is no key at the cursor.');
+    } catch {
+      void vscode.window.showErrorMessage(WORKER_STOPPED);
+    }
   }
 
   /** Opens the list for the active editor, or explains why its file cannot be searched. */
@@ -134,6 +149,7 @@ export class KeyFinder implements vscode.Disposable {
         editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
         quickPick.hide();
       }),
+      quickPick.onDidTriggerItemButton(({ item }) => copyPath(item.hit!.path)),
       quickPick.onDidHide(() => {
         if (!isAccepted) restoreEditor();
         replaceSearch();
@@ -162,6 +178,11 @@ async function getSupportedEditor(): Promise<vscode.TextEditor | undefined> {
   return undefined;
 }
 
+async function copyPath(path: string): Promise<void> {
+  await vscode.env.clipboard.writeText(path);
+  vscode.window.setStatusBarMessage('Soundingline: path copied', 3000);
+}
+
 function getKeyRange(hit: ResourceHit): vscode.Range {
   return new vscode.Range(hit.line, hit.startCharacter, hit.line, hit.endCharacter);
 }
@@ -180,6 +201,7 @@ function createHitItem(hit: ResourceHit): HitItem {
     label: path.slice(keyStart),
     description: [parentPath, hit.resource, `line ${hit.line + 1}`].filter(Boolean).join('  ·  '),
     alwaysShow: true, // Without this, VS Code hides rows that do not contain the typed text.
+    buttons: [copyButton],
     hit,
   };
 }
