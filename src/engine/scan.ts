@@ -134,7 +134,7 @@ const FLOW_ITEM_COUNT = 4;
 const isBlank = (char: number): boolean => char === SPACE || char === TAB;
 
 /** Finds the byte position of the start of every line. */
-function findLineStarts(source: Uint8Array): Int32Array<ArrayBuffer> {
+export function findLineStarts(source: Uint8Array): Int32Array<ArrayBuffer> {
   let lineStarts = new Int32Array(Math.floor(source.length / 32) + 16);
   let count = 1; // The first line starts at 0.
   for (let position = 0; position < source.length; position++) {
@@ -155,12 +155,15 @@ function findLineStarts(source: Uint8Array): Int32Array<ArrayBuffer> {
  * @param source - The text as UTF-8.
  * @param isJson - True for JSON and JSON with comments. False for YAML.
  * @param isCancelled - Checked regularly, so that a long scan can stop early.
+ * @param lineStarts - The result of `findLineStarts`, if it is already known.
  * @returns The index, or `undefined` if the scan was cancelled.
  */
 export function scan(source: Uint8Array<ArrayBuffer>, isJson: boolean): DocumentIndex;
-export function scan(source: Uint8Array<ArrayBuffer>, isJson: boolean, isCancelled: IsCancelled): DocumentIndex | undefined;
-export function scan(source: Uint8Array<ArrayBuffer>, isJson: boolean, isCancelled?: IsCancelled): DocumentIndex | undefined {
-  return new Scanner(source, isJson, isCancelled).run();
+export function scan(source: Uint8Array<ArrayBuffer>, isJson: boolean, isCancelled: IsCancelled, lineStarts?: Int32Array<ArrayBuffer>): DocumentIndex | undefined;
+export function scan(
+  source: Uint8Array<ArrayBuffer>, isJson: boolean, isCancelled?: IsCancelled, lineStarts = findLineStarts(source),
+): DocumentIndex | undefined {
+  return new Scanner(source, isJson, isCancelled, lineStarts).run();
 }
 
 /**
@@ -192,10 +195,10 @@ class Scanner {
   private topFrame = -FRAME_SIZE;
   private flowFrames = new Int32Array(64 * FRAME_SIZE);
 
-  constructor(source: Uint8Array<ArrayBuffer>, isJson: boolean, isCancelled: IsCancelled | undefined) {
+  constructor(source: Uint8Array<ArrayBuffer>, isJson: boolean, isCancelled: IsCancelled | undefined, lineStarts: Int32Array<ArrayBuffer>) {
     this.source = source;
     this.isJson = isJson;
-    this.lineStarts = findLineStarts(source);
+    this.lineStarts = lineStarts;
     this.isCancelled = isCancelled;
     // Real manifests have about one record for every 36 bytes. The array grows if that is too few.
     this.records = new Int32Array((Math.floor(source.length / 36) + 16) * RECORD_SIZE);
