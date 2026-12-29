@@ -71,6 +71,7 @@ The checks also report how fast the search is. Slow results do not fail a check,
 | `src/keyFinder.ts` | The list that opens from the Command Palette, and its preview |
 | `src/sidebar.ts` | The search field and the results in the sidebar |
 | `src/activeFile.ts` | Finds the file to search, or explains why it cannot be searched |
+| `src/resultHighlight.ts` | Highlights a result in the editor |
 | `src/results.ts` | Helpers for showing results, shared by the list and the sidebar |
 | `src/searchClient.ts` | Starts the two worker threads and sends edits and requests to them |
 | `src/engine/messages.ts` | The messages between the extension and the workers |

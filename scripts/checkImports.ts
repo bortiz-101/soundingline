@@ -16,6 +16,7 @@ const allowedModules: Record<string, string[]> = {
   'src/extension.ts': ['vscode'],
   'src/activeFile.ts': ['vscode'],
   'src/keyFinder.ts': ['vscode'],
+  'src/resultHighlight.ts': ['vscode'],
   'src/results.ts': ['vscode'],
   'src/sidebar.ts': ['node:crypto', 'vscode'],
   'src/searchClient.ts': ['node:path', 'node:worker_threads'],

@@ -26,6 +26,8 @@ Each row shows the key, its parent path, the Kubernetes resource and the line nu
 
 The results stay visible while you work. They update when you edit the file or switch to another one. Each row shows the key, the line number, the Kubernetes resource and the parent path. Point at a row to see the full path.
 
+Opening a result moves the cursor to the key and highlights its line. The highlight disappears when you move the cursor.
+
 | Key | Action |
 | --- | --- |
 | Enter or Down in the search field | Moves to the results |

@@ -253,9 +253,32 @@ const tests: Record<string, () => Promise<unknown>> = {
     const { command, arguments: commandArguments } = items[1].command!;
     await executeCommand(command, ...commandArguments!);
     assert.equal(vscode.window.activeTextEditor!.document, editor.document);
-    assert.deepEqual([editor.selection.start.line, editor.document.getText(editor.selection)], [7, 'image']);
+    assert.ok(editor.selection.isEqual(new vscode.Selection(7, 4, 7, 4)));
     await sidebar.search('nothing');
     assert.deepEqual([sidebar.hits, sidebar.treeView.message], [[], 'No matching keys']);
+  },
+
+  async 'the sidebar highlights the selected result until the cursor moves'() {
+    const editor = await openText(sampleText);
+    await openSidebar();
+    await sidebar.search('kind'); // The first result is at the position where the cursor already is.
+    const highlight: { update(editor: vscode.TextEditor, range?: vscode.Range): void } = Reflect.get(sidebar, 'highlight');
+    const update = highlight.update.bind(highlight);
+    let line: number | undefined;
+    highlight.update = (updatedEditor, range) => {
+      if (updatedEditor === editor) line = range?.start.line;
+      update(updatedEditor, range);
+    };
+    for (const [i, { line: expectedLine }] of sidebar.hits.entries()) {
+      await executeCommand('soundingline.results.focus');
+      await sleep(300); // VS Code draws and focuses the rows a little later.
+      await executeCommand(i === 0 ? 'list.focusFirst' : 'list.focusDown');
+      await executeCommand('list.select');
+      await waitUntil(`line ${expectedLine} is highlighted`, () => line === expectedLine);
+    }
+    editor.selection = new vscode.Selection(1, 0, 1, 0);
+    await waitUntil('highlight is removed', () => line === undefined);
+    highlight.update = update;
   },
 
   async 'the sidebar follows edits and the active file'() {

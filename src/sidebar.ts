@@ -15,6 +15,7 @@ import * as vscode from 'vscode';
 import { getSearchableEditor } from './activeFile.ts';
 import { CancellationFlag } from './engine/cancellation.ts';
 import type { ResourceHit } from './engine/messages.ts';
+import type { ResultHighlight } from './resultHighlight.ts';
 import { getKeyRange, getResultNote, joinDetails, splitPath, WORKER_STOPPED_MESSAGE } from './results.ts';
 import type { SearchClient } from './searchClient.ts';
 
@@ -44,6 +45,7 @@ export class Sidebar implements vscode.Disposable, vscode.WebviewViewProvider, v
   readonly treeView: vscode.TreeView<ResourceHit>;
 
   private readonly client: SearchClient;
+  private readonly highlight: ResultHighlight;
   /** The current query, or `undefined` until the search field has loaded. */
   private query: string | undefined;
   /** The file that the results belong to. */
@@ -56,14 +58,20 @@ export class Sidebar implements vscode.Disposable, vscode.WebviewViewProvider, v
   readonly onDidChangeTreeData = this.changeTreeDataEmitter.event;
 
   /** @param client - Runs the searches. The caller keeps it informed about edits. */
-  constructor(client: SearchClient) {
+  constructor(client: SearchClient, highlight: ResultHighlight) {
     this.client = client;
+    this.highlight = highlight;
     this.treeView = vscode.window.createTreeView('soundingline.results', { treeDataProvider: this });
     this.subscriptions = [
       this.treeView,
       this.changeTreeDataEmitter,
       vscode.window.registerWebviewViewProvider('soundingline.search', this),
-      this.treeView.onDidChangeVisibility(() => this.refresh()),
+      this.treeView.onDidChangeVisibility(() => {
+        this.updateHighlight();
+        void this.refresh();
+      }),
+      this.treeView.onDidChangeSelection(() => this.updateHighlight()),
+      vscode.window.onDidChangeTextEditorSelection(() => this.updateHighlight()),
       vscode.window.onDidChangeActiveTextEditor(() => this.refresh()),
       // A file that is too large has a tab but no editor, so the event above does not report it.
       vscode.window.tabGroups.onDidChangeTabs(() => this.refresh()),
@@ -95,12 +103,13 @@ export class Sidebar implements vscode.Disposable, vscode.WebviewViewProvider, v
   /** Called by VS Code to create the row for a result. */
   getTreeItem(hit: ResourceHit): vscode.TreeItem {
     const { key, parentPath } = splitPath(hit.path), line = `line ${hit.line + 1}`;
+    const { start } = getKeyRange(hit);
     return {
       label: key,
       // The path comes last, because the sidebar is narrow and VS Code cuts off long rows.
       description: joinDetails(line, hit.resource, parentPath),
       tooltip: joinDetails(hit.path, hit.resource, line),
-      command: { command: 'vscode.open', title: 'Open', arguments: [this.searchedDocument!.uri, { selection: getKeyRange(hit) }] },
+      command: { command: 'vscode.open', title: 'Open', arguments: [this.searchedDocument!.uri, { selection: new vscode.Range(start, start) }] },
     };
   }
 
@@ -112,6 +121,16 @@ export class Sidebar implements vscode.Disposable, vscode.WebviewViewProvider, v
   async search(query: string): Promise<void> {
     this.query = query.trim();
     await this.refresh();
+  }
+
+  /** Highlights the selected result while the cursor is at its key. Moving the cursor removes the highlight. */
+  private updateHighlight(): void {
+    const [hit] = this.treeView.visible ? this.treeView.selection : [];
+    const range = hit && getKeyRange(hit);
+    for (const editor of vscode.window.visibleTextEditors) {
+      const isAtKey = range && editor.document === this.searchedDocument && editor.selection.isEmpty && editor.selection.active.isEqual(range.start);
+      this.highlight.update(editor, isAtKey ? range : undefined);
+    }
   }
 
   /** Searches again and cancels the search before it. Only the newest search can show results. */

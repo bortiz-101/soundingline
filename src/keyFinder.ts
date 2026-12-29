@@ -10,6 +10,7 @@ import * as vscode from 'vscode';
 import { getSearchableEditor } from './activeFile.ts';
 import { CancellationFlag } from './engine/cancellation.ts';
 import type { ResourceHit, SearchResult } from './engine/messages.ts';
+import type { ResultHighlight } from './resultHighlight.ts';
 import { copyPath, getKeyRange, getResultNote, joinDetails, splitPath, WORKER_STOPPED_MESSAGE } from './results.ts';
 import type { SearchClient } from './searchClient.ts';
 
@@ -26,26 +27,19 @@ export class KeyFinder implements vscode.Disposable {
   quickPick: vscode.QuickPick<HitItem> | undefined;
 
   private readonly client: SearchClient;
-  private readonly lineDecoration = vscode.window.createTextEditorDecorationType({
-    isWholeLine: true,
-    backgroundColor: new vscode.ThemeColor('editor.rangeHighlightBackground'),
-  });
-  private readonly keyDecoration = vscode.window.createTextEditorDecorationType({
-    backgroundColor: new vscode.ThemeColor('editor.findMatchHighlightBackground'),
-  });
+  private readonly highlight: ResultHighlight;
   private readonly showResultsEmitter = new vscode.EventEmitter<{ query: string; elapsedMs: number }>();
 
   /** Fires when results are added to the list. `elapsedMs` counts from the start of the search. */
   readonly onDidShowResults = this.showResultsEmitter.event;
 
   /** @param client - Runs the searches. The caller keeps it informed about edits. */
-  constructor(client: SearchClient) {
+  constructor(client: SearchClient, highlight: ResultHighlight) {
     this.client = client;
+    this.highlight = highlight;
   }
 
   dispose(): void {
-    this.lineDecoration.dispose();
-    this.keyDecoration.dispose();
     this.showResultsEmitter.dispose();
   }
 
@@ -82,12 +76,8 @@ export class KeyFinder implements vscode.Disposable {
       return latestSearchFlag;
     };
 
-    const clearPreview = () => {
-      editor.setDecorations(this.lineDecoration, []);
-      editor.setDecorations(this.keyDecoration, []);
-    };
     const restoreEditor = () => {
-      clearPreview();
+      this.highlight.update(editor);
       editor.selections = originalSelections;
       editor.revealRange(originalRange, vscode.TextEditorRevealType.AtTop);
     };
@@ -114,7 +104,7 @@ export class KeyFinder implements vscode.Disposable {
       if (!result) return;
       const { hits, total } = result;
       quickPick.title = getResultNote(result);
-      if (total === 0) clearPreview();
+      if (total === 0) this.highlight.update(editor);
       quickPick.items = total > 0 ? hits.map(createHitItem) : [{ label: 'No matching keys', alwaysShow: true }];
       this.showResultsEmitter.fire({ query, elapsedMs: performance.now() - startTime });
     };
@@ -127,15 +117,14 @@ export class KeyFinder implements vscode.Disposable {
       quickPick.onDidChangeActive(([activeItem]) => {
         if (!activeItem?.hit) return;
         const range = getKeyRange(activeItem.hit);
-        editor.setDecorations(this.lineDecoration, [range]);
-        editor.setDecorations(this.keyDecoration, [range]);
+        this.highlight.update(editor, range);
         editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
       }),
       quickPick.onDidAccept(() => {
         const hit = quickPick.activeItems[0]?.hit;
         if (!hit) return;
         isAccepted = true;
-        clearPreview();
+        this.highlight.update(editor);
         const range = getKeyRange(hit);
         editor.selection = new vscode.Selection(range.start, range.end);
         editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);

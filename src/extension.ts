@@ -9,6 +9,7 @@
 import * as vscode from 'vscode';
 import type { ResourceHit } from './engine/messages.ts';
 import { KeyFinder } from './keyFinder.ts';
+import { ResultHighlight } from './resultHighlight.ts';
 import { copyPath } from './results.ts';
 import { SearchClient } from './searchClient.ts';
 import { Sidebar } from './sidebar.ts';
@@ -33,8 +34,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.workspace.onDidChangeTextDocument((event) => client.changeDocument(event)),
     vscode.workspace.onDidCloseTextDocument((document) => client.closeDocument(document)),
   );
-  const keyFinder = new KeyFinder(client), sidebar = new Sidebar(client);
+  const highlight = new ResultHighlight();
+  const keyFinder = new KeyFinder(client, highlight), sidebar = new Sidebar(client, highlight);
   context.subscriptions.push(
+    highlight,
     keyFinder,
     sidebar,
     vscode.commands.registerCommand('soundingline.find', () => keyFinder.show()),
