@@ -10,7 +10,7 @@
  *
  * @module
  */
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
 
 /** The same limit that VS Code has for sharing documents with extensions. */
@@ -31,16 +31,13 @@ export function readWorkspaceFile(path: string, roots: readonly string[]): Uint8
   const expected = lstatSync(realPath, { bigint: true });
   if (!expected.isFile()) throw new Error('this is not a regular file');
 
-  // Windows does not have the last two options and ignores them.
-  const file = openSync(realPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  // `O_NONBLOCK` prevents a wait if a pipe replaces the file now. Windows does not have it and ignores it.
+  const file = openSync(realPath, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const actual = fstatSync(file, { bigint: true });
     if (actual.dev !== expected.dev || actual.ino !== expected.ino) throw new Error('the file was replaced while it was opened');
     if (actual.size > MAX_FILE_SIZE) throw new Error('the file is over 50 MB');
-    const content = new Uint8Array(Number(actual.size));
-    let length = 0;
-    for (let count = -1; length < content.length && count !== 0; length += count) count = readSync(file, content, { offset: length });
-    return content.subarray(0, length); // Shorter if the file was cut off in the meantime.
+    return readFileSync(file);
   } finally {
     closeSync(file);
   }

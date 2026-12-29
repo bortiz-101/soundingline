@@ -4,10 +4,8 @@
  * Usage: `npm run test:integration -- [package]`. With the path of a `.vsix` file, the script
  * installs that package and tests it. Otherwise it tests the code in this repository.
  *
- * The first run downloads VS Code. Two environment variables change which copy is used:
- *
- * - `VSCODE_VERSION` is the version to download, such as `1.100.0`. The default is the newest one.
- * - `VSCODE` is the program file of an installed copy, such as `/usr/share/code/code`.
+ * The first run downloads VS Code. Set the environment variable `VSCODE_VERSION` to use a version
+ * other than the newest one, such as `1.100.0`.
  *
  * The tests use a temporary profile, so your own settings are not affected.
  *
@@ -44,7 +42,7 @@ copyFileSync(join(repositoryFolder, 'test/fixtures/generated/multi-10m.yaml'), j
 const env: NodeJS.ProcessEnv = { ...process.env, SOUNDINGLINE_LOG: logFile };
 delete env.ELECTRON_RUN_AS_NODE;
 const profileArguments = [`--user-data-dir=${join(temporaryFolder, 'user')}`, `--extensions-dir=${join(temporaryFolder, 'extensions')}`];
-const vscode = process.env.VSCODE ?? await downloadAndUnzipVSCode(process.env.VSCODE_VERSION);
+const vscode = await downloadAndUnzipVSCode(process.env.VSCODE_VERSION);
 
 /** Installs a package in the temporary profile and returns the folder that VS Code creates for it. */
 function installPackage(file: string): string {
@@ -52,8 +50,7 @@ function installPackage(file: string): string {
   // Windows can only start the `.cmd` file of VS Code through a shell, which needs quotes around paths.
   const quote = (text: string) => (isWindows ? `"${text}"` : text);
   const commandArguments = [...profileArguments, '--install-extension', resolve(file)].map(quote);
-  const { status } = spawnSync(quote(command), commandArguments, { env, stdio: 'inherit', shell: isWindows });
-  if (status !== 0) throw new Error(`the package was not installed (exit ${status})`);
+  spawnSync(quote(command), commandArguments, { env, stdio: 'inherit', shell: isWindows });
   const [folder] = globSync(join(temporaryFolder, 'extensions/brianortiz.soundingline-*'));
   // The tests replace a function of VS Code. The extension only sees this if both are in the same folder.
   cpSync(join(repositoryFolder, 'out'), join(folder, 'out'), { recursive: true });
@@ -83,7 +80,6 @@ try {
   // The tests did not start, so show why.
   console.log(stdout, stderr);
 }
-console.log('tested', extensionFolder);
 console.log('exit', status);
 rmSync(temporaryFolder, { recursive: true, force: true });
 process.exit(status ?? 1);

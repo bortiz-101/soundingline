@@ -39,11 +39,8 @@ code --extensionDevelopmentPath="$PWD" test/fixtures/generated
 
 The integration tests download VS Code once and use a temporary profile, so they do not change your settings. On Windows and macOS, a window opens during the tests.
 
-| To test | Run |
-| --- | --- |
-| An installed copy of VS Code | `VSCODE=/usr/share/code/code npm run test:integration` |
-| A specific version | `VSCODE_VERSION=1.100.0 npm run test:integration` |
-| The package instead of the source code | `npm run package`, then `npm run test:integration -- soundingline.vsix` |
+- To test a specific version of VS Code, set `VSCODE_VERSION`, for example to `1.100.0`.
+- To test the package instead of the source code, run `npm run package`, then `npm run test:integration -- soundingline.vsix`.
 
 Every pull request builds the package once and tests it on Linux, Windows and macOS, and in the oldest supported version of VS Code. The engine tests also run on Alpine Linux. See `.github/workflows/ci.yml`.
 

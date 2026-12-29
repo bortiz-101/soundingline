@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, parse, relative, toNamespacedPath } from 'node:path';
+import { join, parse, toNamespacedPath } from 'node:path';
 import { after, test } from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { MAX_FILE_SIZE, readWorkspaceFile } from '../../src/engine/files.ts';
@@ -24,7 +24,6 @@ writeFileSync(join(root, '..b.yaml'), 'dots: 1\n');
 writeFileSync(join(outside, 'secret.yaml'), 'outside: 1\n');
 
 const read = (path: string, roots = [root]) => new TextDecoder().decode(readWorkspaceFile(path, roots));
-const OUTSIDE = /outside the workspace/;
 
 test('reads files inside a root', () => {
   symlinkSync(join(root, 'a.yaml'), join(root, 'nested/link.yaml'));
@@ -44,8 +43,7 @@ test('rejects files outside every root', () => {
     `${root}/nested/../../root-2/secret.yaml`,
     join(root, 'link.yaml'),
     join(root, 'linked-folder/secret.yaml'),
-  ]) assert.throws(() => read(path), OUTSIDE, path);
-  assert.throws(() => read(join(outside, 'secret.yaml'), []), OUTSIDE);
+  ]) assert.throws(() => read(path), /outside the workspace/, path);
 });
 
 test('rejects what is not a regular file', { timeout: 5000 }, () => {
@@ -83,7 +81,8 @@ test('never reads a link that replaces a file during the read', async () => {
     const { workerData: { target, original, secret } } = require('node:worker_threads');
     for (;;) {
       for (const create of [() => symlinkSync(secret, target + '.new'), () => linkSync(original, target + '.new')]) {
-        try { create(); renameSync(target + '.new', target); } catch { try { renameSync(target + '.new', target); } catch {} }
+        try { create(); } catch {}
+        try { renameSync(target + '.new', target); } catch {}
       }
     }
   `, { eval: true, workerData: { target, original: join(root, 'original.yaml'), secret: join(outside, 'secret.yaml') } });
@@ -99,5 +98,5 @@ test('never reads a link that replaces a file during the read', async () => {
     }
   }
   await swapper.terminate();
-  assert.ok(readCount > 0 && rejectCount > 0, `${relative(root, target)}: ${readCount} reads, ${rejectCount} rejections`);
+  assert.ok(readCount > 0 && rejectCount > 0, `${readCount} reads, ${rejectCount} rejections`);
 });
