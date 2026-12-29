@@ -1,0 +1,103 @@
+# Checks every pull request. The package is built once, and every system tests that same file.
+# Nothing is published.
+name: CI
+
+on: pull_request
+
+permissions:
+  contents: read
+
+# A new commit stops the run for the previous one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Check and package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Check types
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Check imports
+        run: npm run check-imports
+      - name: Build the package
+        run: npm run package
+      - name: Save the package for the other jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: soundingline.vsix
+          retention-days: 7
+
+  test:
+    name: ${{ matrix.name }}
+    needs: package
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04, vscode-version: stable }
+          - { name: 'Linux, oldest VS Code', os: ubuntu-24.04, vscode-version: 1.100.0 }
+          - { name: Windows, os: windows-2025, vscode-version: stable }
+          - { name: macOS, os: macos-15, vscode-version: stable }
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Get the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Create the test files
+        run: npm run fixtures
+      - name: Test the engine
+        run: npm run test:engine
+      - name: Test the package in VS Code
+        run: npm run test:integration -- soundingline.vsix
+        env:
+          VSCODE_VERSION: ${{ matrix.vscode-version }}
+      # Only a report. The speed of these computers varies too much to fail a check.
+      - name: Measure the speed
+        run: npm run bench && npm run bench:edits
+
+  # VS Code has no desktop version for Alpine Linux, but it runs there as a server for Remote SSH.
+  # This job tests everything that does not need a window.
+  alpine:
+    name: Alpine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container: node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Create the test files
+        run: npm run fixtures
+      - name: Test the engine
+        run: npm run test:engine
