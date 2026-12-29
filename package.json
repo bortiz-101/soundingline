@@ -46,8 +46,53 @@
         "command": "soundingline.copyPath",
         "title": "Copy Path at Cursor",
         "category": "Soundingline"
+      },
+      {
+        "command": "soundingline.copyResultPath",
+        "title": "Copy Path",
+        "category": "Soundingline",
+        "icon": "$(copy)"
       }
-    ]
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "soundingline",
+          "title": "Soundingline",
+          "icon": "media/sidebar.svg"
+        }
+      ]
+    },
+    "views": {
+      "soundingline": [
+        {
+          "id": "soundingline.search",
+          "name": "Search",
+          "type": "webview",
+          "initialSize": 1
+        },
+        {
+          "id": "soundingline.results",
+          "name": "Results",
+          "initialSize": 6
+        }
+      ]
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "soundingline.copyResultPath",
+          "when": "false"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "soundingline.copyResultPath",
+          "when": "view == soundingline.results",
+          "group": "inline"
+        }
+      ]
+    }
   },
   "scripts": {
     "fixtures": "node test/fixtures/generate.ts",

@@ -14,7 +14,10 @@ import packageJson from '../package.json' with { type: 'json' };
 /** Modules that each file can import, next to other files in `src`. */
 const allowedModules: Record<string, string[]> = {
   'src/extension.ts': ['vscode'],
+  'src/activeFile.ts': ['vscode'],
   'src/keyFinder.ts': ['vscode'],
+  'src/results.ts': ['vscode'],
+  'src/sidebar.ts': ['node:crypto', 'vscode'],
   'src/searchClient.ts': ['node:path', 'node:worker_threads'],
   'src/engine/indexWorker.ts': ['node:worker_threads'],
   'src/engine/queryWorker.ts': ['node:worker_threads'],

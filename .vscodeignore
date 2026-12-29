@@ -1,6 +1,7 @@
 # Publish only the bundled extension, its manifest and the documents that users need.
 **
 !dist/*.cjs
+!media/*.svg
 !package.json
 !README.md
 !LICENSE

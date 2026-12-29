@@ -67,8 +67,11 @@ The checks also report how fast the search is. Slow results do not fail a check,
 
 | Path | Contents |
 | --- | --- |
-| `src/extension.ts` | Registers the command |
-| `src/keyFinder.ts` | The list, the preview and the messages to the user |
+| `src/extension.ts` | Registers the commands and the sidebar |
+| `src/keyFinder.ts` | The list that opens from the Command Palette, and its preview |
+| `src/sidebar.ts` | The search field and the results in the sidebar |
+| `src/activeFile.ts` | Finds the file to search, or explains why it cannot be searched |
+| `src/results.ts` | Helpers for showing results, shared by the list and the sidebar |
 | `src/searchClient.ts` | Starts the two worker threads and sends edits and requests to them |
 | `src/engine/messages.ts` | The messages between the extension and the workers |
 | `src/engine/cancellation.ts` | Lets the extension stop work in the threads |
@@ -78,12 +81,24 @@ The checks also report how fast the search is. Slow results do not fail a check,
 | `src/engine/scan.ts` | Turns text into a list of keys |
 | `src/engine/query.ts` | Reads a query and finds the keys that match |
 | `src/engine/files.ts` | Reads files from the workspace. The search does not use it yet. |
+| `media/` | The icon in the Activity Bar |
 | `test/engine/`, `test/integration/` | Tests without and with VS Code |
 | `test/fixtures/` | Test files and the script that builds them |
 | `scripts/` | Checks of the source code |
 | `benchmarks/` | Performance measurements |
 
 Files in `src/engine/` do not import `vscode`, so they can be tested without it. `src/searchClient.ts` imports only types from it, for the same reason.
+
+## How the sidebar works
+
+The sidebar has two parts, because a tree in VS Code cannot contain a text field:
+
+- The **search field** is a small web page. It sends the query to the extension each time the text changes. A security policy blocks all network access from the page.
+- The **results** are a tree from VS Code. It handles the keyboard, theme colors and screen readers.
+
+VS Code discards the page when the sidebar is hidden and loads it again later. The page then restores its text and sends the query again. The sidebar searches only while its results are visible.
+
+The sidebar and the list from the Command Palette use the same `SearchClient`, so each file is indexed only once.
 
 ## How the threads work together
 

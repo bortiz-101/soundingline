@@ -18,14 +18,28 @@ Each row shows the key, its parent path, the Kubernetes resource and the line nu
 | Enter | Moves the cursor to the result |
 | Escape | Returns to the original cursor and scroll position |
 
+## Search in the sidebar
+
+1. Open a YAML or JSON file.
+2. Select the Soundingline icon in the Activity Bar.
+3. Type a key or a path in the search field.
+
+The results stay visible while you work. They update when you edit the file or switch to another one. Each row shows the key, the line number, the Kubernetes resource and the parent path. Point at a row to see the full path.
+
+| Key | Action |
+| --- | --- |
+| Enter or Down in the search field | Moves to the results |
+| Up, Down in the results | Moves through the results |
+| Enter in the results | Opens the result in the editor |
+
 ## Copy a path
 
 There are two ways to copy the full path of a key, such as `.spec.containers[0].image`:
 
-- In the list, select the copy button of a row.
+- In the list or the sidebar, select the copy button of a row.
 - In the editor, place the cursor on a key or its value and run **Soundingline: Copy Path at Cursor**.
 
-The path is also a valid query, so you can paste it into the list to find the key again.
+The path is also a valid query, so you can paste it into a search to find the key again.
 
 ## Query syntax
 
@@ -59,7 +73,7 @@ It also works with Remote SSH. The search then runs on the server, next to your 
 ## Limits
 
 - Files over 50 MB are not supported, because VS Code does not share them with extensions.
-- At most 200 results are shown. The title of the list gives the total.
+- At most 200 results are shown. A note above the results gives the total.
 - Helm templates are skipped without being understood, so results in those files are approximate.
 
 ## Privacy
