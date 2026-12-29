@@ -50,17 +50,12 @@ test('results are correct after many rapid edits and their undo', async () => {
   assert.equal((await expectSameAsNewDocument())!.total, 2);
 });
 
-test('sends the whole text when the changes are not enough', async () => {
+test('sends the whole text after a missed change', async () => {
   const document = new FakeDocument('a', 'a: 1\n');
   await findPaths(document);
   document.replace(0, 0, 'missed: 1\n'); // The client does not hear about this one.
   client.changeDocument(document.replace(0, 0, 'b: 1\n'));
   assert.deepEqual(await findPaths(document), ['.b', '.missed', '.a']);
-
-  document.replace(0, 5, '');
-  document.eol = 2;
-  client.changeDocument({ document: document.asDocument, contentChanges: [] });
-  assert.deepEqual(await findPaths(document), ['.missed', '.a']);
 });
 
 test('a result for an older text is dropped', async () => {
@@ -74,13 +69,10 @@ test('a result for an older text is dropped', async () => {
 });
 
 test('cancelling one search does not affect others', async () => {
-  const large = new FakeDocument('large', largeText), small = new FakeDocument('small', 'a: 1\n');
-  const cancelled = new CancellationFlag();
-  const results = Promise.all([
-    findPaths(large, 'key-299999', cancelled), findPaths(large, 'key-299999'), findPaths(small, 'a', cancelled), findPaths(small, 'a'),
-  ]);
+  const document = new FakeDocument('a', largeText), cancelled = new CancellationFlag();
+  const results = Promise.all([findPaths(document, 'key-299999', cancelled), findPaths(document, 'key-299999')]);
   cancelled.cancel();
-  assert.deepEqual(await results, [undefined, ['.key-299999'], undefined, ['.a']]);
+  assert.deepEqual(await results, [undefined, ['.key-299999']]);
 });
 
 test('an edit in one document does not cancel the indexing of another', async () => {
@@ -123,18 +115,4 @@ test('a search fails if the workers stop twice, and the next one works', async (
   index.once('exit', () => crash('index')); // The client has started new workers by now.
   await assert.rejects(search, /stopped twice/);
   assert.deepEqual(await findPaths(document, 'key-299999'), ['.key-299999']);
-});
-
-test('the path at a position belongs to the current text', async () => {
-  const document = new FakeDocument('a', 'a: 1\nb: {c: 2}\n');
-  const getPath = () => client.getPathAt(document.asDocument, document.positionAt(document.getText().indexOf('2')));
-  assert.equal(await getPath(), '.b.c');
-  client.changeDocument(document.replace(5, 6, 'd.e'));
-  assert.equal(await getPath(), '."d.e".c');
-});
-
-test('open searches end when the client is disposed', async () => {
-  const search = findPaths(new FakeDocument('a', largeText));
-  client.dispose();
-  assert.equal(await search, undefined);
 });

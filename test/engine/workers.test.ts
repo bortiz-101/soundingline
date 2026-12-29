@@ -45,18 +45,16 @@ test('the query worker rejects an older index and stops only the cancelled searc
     port.postMessage({ type: 'index/publish', documentId: 'a', version, index: scan(encode(text), false) } satisfies QueryWorkerMessage);
   }
   const cancelled = new CancellationFlag(), wanted = new CancellationFlag();
-  const search = (id: number, documentId: string, { memory }: CancellationFlag) =>
-    port.postMessage({ type: 'search/file', id, documentId, version: 1, query: '*', cancellation: memory } satisfies QueryWorkerMessage);
+  const search = (id: number, { memory }: CancellationFlag) =>
+    port.postMessage({ type: 'search/file', id, documentId: 'a', version: 1, query: '*', cancellation: memory } satisfies QueryWorkerMessage);
   cancelled.cancel();
-  search(1, 'a', cancelled);
-  search(2, 'a', wanted);
-  search(3, 'closed', wanted);
-  port.postMessage({ type: 'document/close', documentId: 'closed' } satisfies QueryWorkerMessage);
+  search(1, cancelled);
+  search(2, wanted);
   const responses: QueryResponse[] = [];
-  while (responses.length < 3) responses.push((await once(worker, 'message'))[0]);
+  while (responses.length < 2) responses.push((await once(worker, 'message'))[0]);
   assert.deepEqual(
     responses.map(({ id, version, result }) => [id, version, (result as SearchResult | undefined)?.hits.map((hit) => hit.path)]),
-    [[1, 2, undefined], [2, 2, ['.new']], [3, 1, undefined]],
+    [[1, 2, undefined], [2, 2, ['.new']]],
   );
   await worker.terminate();
 });

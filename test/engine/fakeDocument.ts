@@ -11,7 +11,6 @@ export class FakeDocument {
   readonly uri: string;
   readonly languageId = 'yaml';
   version = 1;
-  eol = 1;
   isClosed = false;
   private text: string;
 

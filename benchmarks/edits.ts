@@ -29,7 +29,6 @@ async function report(name: string, measure: () => Promise<number>): Promise<voi
 }
 
 const search = (document: FakeDocument, query = 'spec.replicas', flag = new CancellationFlag()) => client.search(document.asDocument, query, flag);
-const insertLine = (document: FakeDocument) => client.changeDocument(document.replace(0, 0, '# edit\n'));
 
 const document = new FakeDocument('10 MB', text);
 const startTime = performance.now();
@@ -37,16 +36,6 @@ await search(document);
 console.log(`Node.js ${process.versions.node}, multi-10m.yaml\nfirst result, including worker start: ${(performance.now() - startTime).toFixed(1)} ms`);
 
 await report('edit to result', async () => {
-  const event = document.replace(0, 0, '# edit\n'), start = performance.now();
-  client.changeDocument(event);
-  await search(document);
-  return performance.now() - start;
-});
-await report('last of 5 edits, 10 ms apart, to result', async () => {
-  for (let i = 0; i < 4; i++) {
-    insertLine(document);
-    await sleep(10);
-  }
   const event = document.replace(0, 0, '# edit\n'), start = performance.now();
   client.changeDocument(event);
   await search(document);
@@ -64,7 +53,7 @@ await report('cancelled search in 50 MB ends', async () => {
   return performance.now() - start;
 });
 await report('cancelled indexing of 50 MB makes room for another file', async () => {
-  insertLine(large);
+  client.changeDocument(large.replace(0, 0, '# edit\n'));
   await sleep(60); // The text is updated by now, and the scan is running.
   client.closeDocument(small.asDocument);
   const cancelled = Reflect.get(client, 'sentDocuments').get(large.uri).indexing as CancellationFlag, start = performance.now();

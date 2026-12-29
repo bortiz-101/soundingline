@@ -20,9 +20,10 @@ export interface Text {
 }
 
 /** Returns a copy of the text with one change applied. */
-export function applyChange({ source, lineStarts }: Text, change: TextChange): Text {
-  const start = toByteOffset({ source, lineStarts }, change.startLine, change.startCharacter);
-  const end = toByteOffset({ source, lineStarts }, change.endLine, change.endCharacter);
+export function applyChange(text: Text, change: TextChange): Text {
+  const { source, lineStarts } = text;
+  const start = toByteOffset(text, change.startLine, change.startCharacter);
+  const end = toByteOffset(text, change.endLine, change.endCharacter);
   const inserted = new TextEncoder().encode(change.text);
   const lengthChange = inserted.length - (end - start);
 

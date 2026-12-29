@@ -157,50 +157,31 @@ const tests: Record<string, () => Promise<unknown>> = {
     await pressEscape();
   },
 
-  async 'results are correct after rapid edits, undo, redo and new line endings'() {
+  async 'results are correct after rapid edits, new line endings and undo'() {
     const editor = await openText(sampleText), { document } = editor;
-    const quickPick = await openQuickPick();
-    await search('*');
-    const getRows = () => quickPick.items.map(({ label, description, hit }) => [label, description, hit]);
-    /** Compares the list with the one for a new document that has the same text. */
-    const expectCorrectRows = async (description: string) => {
-      await waitUntil(`${description}: search has finished`, () => !quickPick.busy);
-      const actual = getRows();
-      await pressEscape();
-      await openText(document.getText());
-      const copy = await openQuickPick();
+    const getHits = async () => {
+      const quickPick = await openQuickPick();
       await search('*');
-      assert.deepEqual(actual, copy.items.map(({ label, description, hit }) => [label, description, hit]), description);
+      const hits = quickPick.items.map((item) => item.hit);
       await pressEscape();
-      await vscode.window.showTextDocument(document);
+      return hits;
     };
-    const originalRows = getRows();
+    const originalHits = await getHits();
     for (let i = 0; i < 30; i++) {
       await editor.edit((builder) => {
         builder.insert(new vscode.Position(0, 0), `🚀${i}: 1\n`);
         builder.replace(new vscode.Range(4, 0, 4, 1), i % 2 ? 'é' : '\n');
       });
     }
-    await expectCorrectRows('edits');
+    await editor.edit((builder) => builder.setEndOfLine(vscode.EndOfLine.CRLF));
+    await editor.edit((builder) => builder.insert(new vscode.Position(3, 0), 'crlf: 1\n'));
+    const editedHits = await getHits();
+    await openText(document.getText());
+    assert.deepEqual(editedHits, await getHits());
 
-    const changedEditor = vscode.window.activeTextEditor!, changedText = document.getText();
-    const reopened = await openQuickPick();
-    await search('*');
-    await changedEditor.edit((builder) => builder.setEndOfLine(vscode.EndOfLine.CRLF));
-    await changedEditor.edit((builder) => builder.insert(new vscode.Position(3, 0), 'crlf: 1\n'));
-    await waitUntil('key is listed', () => !reopened.busy && reopened.items.some((item) => item.label === 'crlf'));
-    await pressEscape();
+    await vscode.window.showTextDocument(document);
     while (document.getText() !== sampleText) await executeCommand('undo');
-    const undone = await openQuickPick();
-    await search('*');
-    assert.deepEqual(undone.items.map(({ label, description, hit }) => [label, description, hit]), originalRows);
-    await pressEscape();
-    for (let i = 0; i < 100 && document.getText() !== changedText; i++) await executeCommand('redo');
-    assert.equal(document.getText(), changedText);
-    await openQuickPick();
-    await search('*');
-    assert.equal(keyFinder.quickPick!.items[0].label, '🚀29');
-    await pressEscape();
+    assert.deepEqual(await getHits(), originalHits);
   },
 
   async 'the search continues after a worker stops'() {

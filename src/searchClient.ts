@@ -32,7 +32,6 @@ interface SentDocument {
   documentVersion: number;
   /** Version number for the workers. It never starts again. */
   version: number;
-  lineEnding: vscode.EndOfLine;
   /** Cancels the indexing of this version. */
   indexing: CancellationFlag;
 }
@@ -85,10 +84,8 @@ export class SearchClient {
   /** Updates a document after an edit. Does nothing if the document was never searched. */
   changeDocument({ document, contentChanges }: Pick<vscode.TextDocumentChangeEvent, 'document' | 'contentChanges'>): void {
     const sent = this.sentDocuments.get(document.uri.toString());
-    if (!sent || sent.documentVersion === document.version) return;
-    const canSendChanges = document.version === sent.documentVersion + 1 && document.eol === sent.lineEnding
-      && contentChanges.length > 0 && contentChanges.length <= MAX_CHANGES;
-    if (!canSendChanges) {
+    if (!sent) return;
+    if (document.version !== sent.documentVersion + 1 || contentChanges.length > MAX_CHANGES) {
       this.indexDocument(document);
       return;
     }
@@ -126,9 +123,9 @@ export class SearchClient {
     return this.request(document, { type: 'path/at', line, character }, new CancellationFlag()) as Promise<string | undefined>;
   }
 
-  /** Stops the workers. Open requests get `undefined`. */
+  /** Stops the workers. Open requests stay without an answer. */
   dispose(): void {
-    for (const request of this.stopWorkers()) request.resolve(undefined);
+    this.stopWorkers();
   }
 
   private sendText(
@@ -141,7 +138,7 @@ export class SearchClient {
     const version = ++this.lastVersion, indexing = new CancellationFlag();
     const message: IndexWorkerMessage = { ...content, documentId, version, cancellation: indexing.memory };
     this.getWorkers().index.postMessage(message, transferList);
-    this.sentDocuments.set(documentId, { documentVersion: document.version, version, lineEnding: document.eol, indexing });
+    this.sentDocuments.set(documentId, { documentVersion: document.version, version, indexing });
     return version;
   }
 

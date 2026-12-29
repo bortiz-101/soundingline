@@ -345,9 +345,10 @@ function formatPath(index: DocumentIndex, record: number): string {
 export function findPathAt(index: DocumentIndex, line: number, character: number): string {
   const { source, records, lineStarts } = index;
   const lineStart = lineStarts[line];
-  let position = toByteOffset(index, line, character);
+  let position = lineStart;
+  while (source[position] === 32 || source[position] === 9) position++;
   // In the indentation, use the first key of the line.
-  if (source.subarray(lineStart, position).every(isBlank)) while (isBlank(source[position])) position++;
+  position = Math.max(position, toByteOffset(index, line, character));
 
   let found = -1;
   // Records are in file order.
@@ -360,5 +361,3 @@ export function findPathAt(index: DocumentIndex, line: number, character: number
   while (found >= 0 && records[found * RECORD_SIZE + OFFSET_VALUE_END] < lineStart) found = records[found * RECORD_SIZE + OFFSET_PARENT];
   return found < 0 ? '' : formatPath(index, found);
 }
-
-const isBlank = (char: number): boolean => char === 32 || char === 9;
