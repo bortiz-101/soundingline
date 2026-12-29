@@ -2,6 +2,7 @@ node_modules/
 dist/
 out/
 *.vsix
+.vscode-test/
 test/fixtures/.downloads/
 test/fixtures/generated/
 fuzz-failure.*
