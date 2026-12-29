@@ -1,26 +1,35 @@
 /**
- * Applies edits to UTF-8 text without needing the whole text again.
+ * Applies edits to a document that is stored as UTF-8.
+ *
+ * The extension only has to send what changed, which is much faster than sending a large file again.
  *
  * @module
  */
 
-/** Text that replaces a range of a document. Lines count from 0, columns are UTF-16 code units. */
+/**
+ * Text that replaces a range of a document.
+ *
+ * Lines and columns start at 0. Columns count UTF-16 code units, as VS Code does. The range is
+ * empty if the change only inserts text.
+ */
 export interface TextChange {
   startLine: number;
   startCharacter: number;
   endLine: number;
   endCharacter: number;
+  /** The new text. Empty if the change only removes text. */
   text: string;
 }
 
-/** Text as UTF-8 and the byte position where each line starts. */
-export interface Text {
+/** The text of a document as UTF-8. */
+export interface EncodedText {
   source: Uint8Array<ArrayBuffer>;
+  /** Byte position of the start of each line. */
   lineStarts: Int32Array<ArrayBuffer>;
 }
 
-/** Returns a copy of the text with one change applied. */
-export function applyChange(text: Text, change: TextChange): Text {
+/** Returns a copy of the text with one change applied. The original does not change. */
+export function applyChange(text: EncodedText, change: TextChange): EncodedText {
   const { source, lineStarts } = text;
   const start = toByteOffset(text, change.startLine, change.startCharacter);
   const end = toByteOffset(text, change.endLine, change.endCharacter);
@@ -46,8 +55,13 @@ export function applyChange(text: Text, change: TextChange): Text {
   return { source: newSource, lineStarts: newLineStarts };
 }
 
-/** Converts a line and a column to a byte position. */
-export function toByteOffset({ source, lineStarts }: Text, line: number, character: number): number {
+/**
+ * Converts a line and a column to a byte position.
+ *
+ * @param line - Line number, counted from 0.
+ * @param character - Column in UTF-16 code units.
+ */
+export function toByteOffset({ source, lineStarts }: EncodedText, line: number, character: number): number {
   let offset = lineStarts[line];
   while (character > 0 && offset < source.length) {
     const byte = source[offset];

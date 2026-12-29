@@ -18,11 +18,12 @@ afterEach(() => client.dispose());
 /** Takes long enough to index that other messages arrive in the meantime. */
 const largeText = Array.from({ length: 300_000 }, (_, i) => `key-${i}: some value\n`).join('');
 
-async function findPaths(document: FakeDocument, query = '*', cancellation = new CancellationFlag()): Promise<string[] | undefined> {
-  return (await client.search(document.asDocument, query, cancellation))?.hits.map((hit) => hit.path);
+/** Searches a document and returns the paths of the hits, or `undefined` if there is no result. */
+async function findPaths(document: FakeDocument, query = '*', flag = new CancellationFlag()): Promise<string[] | undefined> {
+  return (await client.search(document.asTextDocument, query, flag))?.hits.map((hit) => hit.path);
 }
 
-/** The workers are private, because only tests need them. */
+/** Reads a private field, because only tests need the workers. */
 const getWorkers = () => Reflect.get(client, 'workers') as Record<'index' | 'query', Worker>;
 
 /** Makes a worker fail with an error that it does not handle. */
@@ -40,9 +41,9 @@ test('results are correct after many rapid edits and their undo', async () => {
     if (i % 20 === 0) void findPaths(document); // These searches are out of date before they finish.
   }
   const expectSameAsNewDocument = async () => {
-    const actual = await client.search(document.asDocument, '*', new CancellationFlag());
-    assert.deepEqual(actual, await client.search(new FakeDocument('copy', document.getText()).asDocument, '*', new CancellationFlag()));
-    client.closeDocument(new FakeDocument('copy', '').asDocument);
+    const actual = await client.search(document.asTextDocument, '*', new CancellationFlag());
+    assert.deepEqual(actual, await client.search(new FakeDocument('copy', document.getText()).asTextDocument, '*', new CancellationFlag()));
+    client.closeDocument(new FakeDocument('copy', '').asTextDocument);
     return actual;
   };
   assert.equal((await expectSameAsNewDocument())!.total, 402);
@@ -78,7 +79,7 @@ test('cancelling one search does not affect others', async () => {
 test('an edit in one document does not cancel the indexing of another', async () => {
   const large = new FakeDocument('large', largeText), small = new FakeDocument('small', 'a: 1\n');
   const largeResult = findPaths(large, 'key-299999');
-  client.indexDocument(small.asDocument);
+  client.indexDocument(small.asTextDocument);
   for (let i = 0; i < 20; i++) client.changeDocument(small.replace(0, 0, `b${i}: 1\n`));
   assert.equal((await findPaths(small))!.length, 21);
   assert.deepEqual(await largeResult, ['.key-299999']);
@@ -87,7 +88,7 @@ test('an edit in one document does not cancel the indexing of another', async ()
 test('closing a document ends its searches, and it can be opened again', async () => {
   const document = new FakeDocument('a', largeText);
   const search = findPaths(document);
-  client.closeDocument(document.asDocument);
+  client.closeDocument(document.asTextDocument);
   assert.equal(await search, undefined);
   assert.deepEqual(await findPaths(new FakeDocument('a', 'again: 1\n')), ['.again']);
 });

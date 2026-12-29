@@ -117,15 +117,15 @@ test('reads deeply nested text', () => {
   assert.equal(scan(encoder.encode('['.repeat(depth) + ']'.repeat(depth)), true).recordCount, depth);
 });
 
-test('returns nothing when cancelled, no matter when', () => {
+test('returns nothing if any check reports a cancellation', () => {
   const yaml = encoder.encode('a: 1\n'.repeat(5000)), json = encoder.encode(`[${'1,'.repeat(5000)}1]`);
   const query = new Query('a'), index = scan(encoder.encode('a: 1\n'.repeat(20_000)), false);
-  const work: ((isCancelled: () => boolean) => unknown)[] = [
+  const operations: ((isCancelled: () => boolean) => unknown)[] = [
     (isCancelled) => scan(yaml, false, isCancelled),
     (isCancelled) => scan(json, true, isCancelled),
     (isCancelled) => query.run(index, 1, isCancelled),
   ];
-  for (const run of work) {
+  for (const run of operations) {
     let checkCount = 0;
     assert.notEqual(run(() => { checkCount++; return false; }), undefined);
     assert.ok(checkCount > 1);

@@ -155,7 +155,8 @@ export function findLineStarts(source: Uint8Array): Int32Array<ArrayBuffer> {
  * @param source - The text as UTF-8.
  * @param isJson - True for JSON and JSON with comments. False for YAML.
  * @param isCancelled - Checked regularly, so that a long scan can stop early.
- * @param lineStarts - The result of `findLineStarts`, if it is already known.
+ * @param lineStarts - The result of `findLineStarts`. Pass it if you already have it, because finding the
+ * lines takes about half of the time.
  * @returns The index, or `undefined` if the scan was cancelled.
  */
 export function scan(source: Uint8Array<ArrayBuffer>, isJson: boolean): DocumentIndex;

@@ -15,16 +15,16 @@ import { SearchClient } from './searchClient.ts';
 const MAX_SHARED_FILE_SIZE = 50 * 1024 * 1024;
 const SUPPORTED_EXTENSIONS = /\.(ya?ml|json|jsonc)$/i;
 const SUPPORTED_LANGUAGES = /^(yaml|jsonc?|helm|dockercompose)$/;
-const WORKER_STOPPED = 'Soundingline: the search worker stopped twice while it read this file.';
+const WORKER_STOPPED_MESSAGE = 'Soundingline: the search worker stopped twice while it read this file.';
 
-const copyButton: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('copy'), tooltip: 'Copy Path' };
+const copyPathButton: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('copy'), tooltip: 'Copy Path' };
 
 /** A row in the list. The row that reports no matches has no `hit`. */
 interface HitItem extends vscode.QuickPickItem {
   hit?: ResourceHit;
 }
 
-/** Finds keys in the active editor and previews them while the user moves through the list. */
+/** Runs the commands on the active editor. */
 export class KeyFinder implements vscode.Disposable {
   /** The open list, or `undefined` if there is none. */
   quickPick: vscode.QuickPick<HitItem> | undefined;
@@ -54,7 +54,7 @@ export class KeyFinder implements vscode.Disposable {
     this.showResultsEmitter.dispose();
   }
 
-  /** Copies the path of the key at the cursor. It can be pasted into the list to find the key again. */
+  /** Copies the path of the key at the cursor. The path is also a query that finds this key. */
   async copyPathAtCursor(): Promise<void> {
     const editor = await getSupportedEditor();
     if (!editor) return;
@@ -63,7 +63,7 @@ export class KeyFinder implements vscode.Disposable {
       if (path) await copyPath(path);
       else if (path === '') void vscode.window.showInformationMessage('Soundingline: there is no key at the cursor.');
     } catch {
-      void vscode.window.showErrorMessage(WORKER_STOPPED);
+      void vscode.window.showErrorMessage(WORKER_STOPPED_MESSAGE);
     }
   }
 
@@ -77,14 +77,14 @@ export class KeyFinder implements vscode.Disposable {
     const quickPick = vscode.window.createQuickPick<HitItem>();
     this.quickPick = quickPick;
     quickPick.placeholder = 'Key or path, for example containers.image or @Deployment/web spec.replicas';
-    let latestSearch = new CancellationFlag();
+    let latestSearchFlag = new CancellationFlag();
     let isAccepted = false;
 
-    /** Cancels the running search and returns the flag for the next one. Only that one can show results. */
-    const replaceSearch = () => {
-      latestSearch.cancel();
-      latestSearch = new CancellationFlag();
-      return latestSearch;
+    /** Cancels the current search and returns the flag for the next one. Only the newest search can show results. */
+    const replaceSearchFlag = () => {
+      latestSearchFlag.cancel();
+      latestSearchFlag = new CancellationFlag();
+      return latestSearchFlag;
     };
 
     const clearPreview = () => {
@@ -98,7 +98,7 @@ export class KeyFinder implements vscode.Disposable {
     };
 
     const search = async () => {
-      const currentSearch = replaceSearch();
+      const searchFlag = replaceSearchFlag();
       const startTime = performance.now();
       const query = quickPick.value.trim();
       quickPick.busy = query !== '';
@@ -109,12 +109,12 @@ export class KeyFinder implements vscode.Disposable {
       }
       let result: SearchResult | undefined;
       try {
-        result = await this.client.search(editor.document, query, currentSearch);
+        result = await this.client.search(editor.document, query, searchFlag);
       } catch {
-        if (currentSearch === latestSearch) void vscode.window.showErrorMessage(WORKER_STOPPED);
+        if (searchFlag === latestSearchFlag) void vscode.window.showErrorMessage(WORKER_STOPPED_MESSAGE);
       }
       // Every keystroke and every edit starts a new search, so these results can be out of date.
-      if (currentSearch !== latestSearch) return;
+      if (searchFlag !== latestSearchFlag) return;
       quickPick.busy = false;
       if (!result) return;
       const { hits, total, isApproximate } = result;
@@ -152,7 +152,7 @@ export class KeyFinder implements vscode.Disposable {
       quickPick.onDidTriggerItemButton(({ item }) => copyPath(item.hit!.path)),
       quickPick.onDidHide(() => {
         if (!isAccepted) restoreEditor();
-        replaceSearch();
+        replaceSearchFlag();
         this.quickPick = undefined;
         for (const subscription of subscriptions) subscription.dispose();
         quickPick.dispose();
@@ -178,6 +178,7 @@ async function getSupportedEditor(): Promise<vscode.TextEditor | undefined> {
   return undefined;
 }
 
+/** Copies a path to the clipboard and confirms it in the status bar. */
 async function copyPath(path: string): Promise<void> {
   await vscode.env.clipboard.writeText(path);
   vscode.window.setStatusBarMessage('Soundingline: path copied', 3000);
@@ -201,7 +202,7 @@ function createHitItem(hit: ResourceHit): HitItem {
     label: path.slice(keyStart),
     description: [parentPath, hit.resource, `line ${hit.line + 1}`].filter(Boolean).join('  ·  '),
     alwaysShow: true, // Without this, VS Code hides rows that do not contain the typed text.
-    buttons: [copyButton],
+    buttons: [copyPathButton],
     hit,
   };
 }

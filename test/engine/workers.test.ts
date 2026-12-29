@@ -1,5 +1,7 @@
 /**
- * Tests of single workers. They send messages in an order that is hard to produce through `SearchClient`.
+ * Tests of the workers one at a time.
+ *
+ * They send messages in an order that is hard to produce with `SearchClient`.
  *
  * @module
  */
@@ -27,10 +29,10 @@ test('a cancelled index is not published, but its text is kept for the next chan
   cancelled.cancel();
   const send = (message: IndexWorkerMessage) => worker.postMessage(message);
   const insert = (text: string) => [{ startLine: 0, startCharacter: 0, endLine: 0, endCharacter: 0, text }];
-  send({ type: 'document/open', documentId: 'a', version: 1, isJson: false, source: encode('a: 1\n'), cancellation: cancelled.memory });
-  send({ type: 'document/change', documentId: 'a', version: 2, changes: insert('b: 2\n'), cancellation: cancelled.memory });
-  send({ type: 'document/open', documentId: 'other', version: 3, isJson: false, source: encode('x: 1\n'), cancellation: new CancellationFlag().memory });
-  send({ type: 'document/change', documentId: 'a', version: 4, changes: insert('c: 3\n'), cancellation: new CancellationFlag().memory });
+  send({ type: 'document/open', documentId: 'a', version: 1, isJson: false, source: encode('a: 1\n'), cancellationMemory: cancelled.memory });
+  send({ type: 'document/change', documentId: 'a', version: 2, changes: insert('b: 2\n'), cancellationMemory: cancelled.memory });
+  send({ type: 'document/open', documentId: 'other', version: 3, isJson: false, source: encode('x: 1\n'), cancellationMemory: new CancellationFlag().memory });
+  send({ type: 'document/change', documentId: 'a', version: 4, changes: insert('c: 3\n'), cancellationMemory: new CancellationFlag().memory });
   const published: PublishIndexMessage[] = [];
   while (published.length < 2) published.push((await once(port, 'message'))[0]);
   assert.deepEqual(published.map(({ documentId, version }) => [documentId, version]), [['other', 3], ['a', 4]]);
@@ -46,7 +48,7 @@ test('the query worker rejects an older index and stops only the cancelled searc
   }
   const cancelled = new CancellationFlag(), wanted = new CancellationFlag();
   const search = (id: number, { memory }: CancellationFlag) =>
-    port.postMessage({ type: 'search/file', id, documentId: 'a', version: 1, query: '*', cancellation: memory } satisfies QueryWorkerMessage);
+    port.postMessage({ type: 'search/file', id, documentId: 'a', version: 1, query: '*', cancellationMemory: memory } satisfies QueryWorkerMessage);
   cancelled.cancel();
   search(1, cancelled);
   search(2, wanted);

@@ -1,5 +1,5 @@
 /**
- * A document that behaves like the ones of VS Code, for tests that run without it.
+ * A stand-in for the documents of VS Code, for tests that run without it.
  *
  * @module
  */
@@ -7,6 +7,7 @@ import type * as vscode from 'vscode';
 
 type ChangeEvent = Pick<vscode.TextDocumentChangeEvent, 'document' | 'contentChanges'>;
 
+/** An editable YAML document. It has only the members that `SearchClient` uses. */
 export class FakeDocument {
   readonly uri: string;
   readonly languageId = 'yaml';
@@ -20,7 +21,7 @@ export class FakeDocument {
   }
 
   /** This document with the type that `SearchClient` expects. */
-  get asDocument(): vscode.TextDocument {
+  get asTextDocument(): vscode.TextDocument {
     return this as unknown as vscode.TextDocument;
   }
 
@@ -28,6 +29,7 @@ export class FakeDocument {
     return this.text;
   }
 
+  /** Converts an offset in the text to a line and a column. */
   positionAt(offset: number): vscode.Position {
     const lines = this.text.slice(0, offset).split('\n');
     return { line: lines.length - 1, character: lines.at(-1)!.length } as vscode.Position;
@@ -38,6 +40,6 @@ export class FakeDocument {
     const range = { start: this.positionAt(start), end: this.positionAt(end) } as vscode.Range;
     this.text = this.text.slice(0, start) + text + this.text.slice(end);
     this.version++;
-    return { document: this.asDocument, contentChanges: [{ range, rangeOffset: start, rangeLength: end - start, text }] };
+    return { document: this.asTextDocument, contentChanges: [{ range, rangeOffset: start, rangeLength: end - start, text }] };
   }
 }

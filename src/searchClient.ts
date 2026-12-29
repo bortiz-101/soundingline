@@ -1,7 +1,7 @@
 /**
  * Connects the extension to the search workers.
  *
- * This file only uses the types of VS Code, so it can be tested without it.
+ * This file imports only types from VS Code, so it can be tested without it.
  *
  * @module
  */
@@ -14,7 +14,7 @@ import type {
   SearchFileMessage, SearchResult,
 } from './engine/messages.ts';
 
-/** Each change copies the text once. With more changes than this, it is faster to send the text again. */
+/** Applying a change copies the text, so the client sends the whole text if there are more changes than this. */
 const MAX_CHANGES = 10;
 /** Memory for JavaScript objects in one worker. Text and indexes are stored outside of it. */
 const MAX_WORKER_HEAP_MB = 512;
@@ -28,22 +28,22 @@ interface SearchWorkers {
 
 /** The text of a document that the workers have, or will have soon. */
 interface SentDocument {
-  /** Version number from VS Code. It starts again when a document is closed and opened. */
+  /** Version number from VS Code. It starts again when a document is reopened. */
   documentVersion: number;
-  /** Version number for the workers. It never starts again. */
+  /** Version number for the workers. It only goes up. */
   version: number;
   /** Cancels the indexing of this version. */
-  indexing: CancellationFlag;
+  indexingFlag: CancellationFlag;
 }
 
-/** The part of a request that differs between its types. */
+/** The fields that are different for each type of request. */
 type RequestContent = Pick<SearchFileMessage, 'type' | 'query'> | Pick<PathAtMessage, 'type' | 'line' | 'character'>;
 
 /** A request that has no response yet. */
 interface PendingRequest {
   document: vscode.TextDocument;
   content: RequestContent;
-  cancellation: CancellationFlag;
+  cancellationFlag: CancellationFlag;
   /** True if the workers already stopped once during this request. */
   isRetry: boolean;
   resolve: (result: QueryResponse['result']) => void;
@@ -53,8 +53,15 @@ interface PendingRequest {
 /**
  * Searches documents in worker threads, so that VS Code stays responsive.
  *
+ * ```ts
+ * const client = new SearchClient(workerFolder);
+ * const result = await client.search(document, 'spec.replicas', new CancellationFlag());
+ * ```
+ *
+ * Call `changeDocument` after every edit and `closeDocument` when a document closes.
+ *
  * The workers start when they are first needed. If one stops because of an error, both start
- * again and open requests are repeated once.
+ * again and the client repeats all open requests once.
  */
 export class SearchClient {
   private readonly workerFolder: string;
@@ -62,7 +69,7 @@ export class SearchClient {
   private readonly sentDocuments = new Map<string, SentDocument>();
   private lastVersion = 0;
   private lastRequestId = 0;
-  private readonly pending = new Map<number, PendingRequest>();
+  private readonly pendingRequests = new Map<number, PendingRequest>();
 
   /** @param workerFolder - Folder that contains the bundled workers. */
   constructor(workerFolder: string) {
@@ -70,7 +77,9 @@ export class SearchClient {
   }
 
   /**
-   * Sends the text of a document to the index worker, unless it already has this version.
+   * Prepares a document for searching, unless this version was already sent to the workers.
+   *
+   * Searching does this too. Calling it earlier makes the first search faster.
    *
    * @returns The version number for the workers.
    */
@@ -81,7 +90,7 @@ export class SearchClient {
     return this.sendText(document, { type: 'document/open', isJson: document.languageId.startsWith('json'), source }, [source.buffer]);
   }
 
-  /** Updates a document after an edit. Does nothing if the document was never searched. */
+  /** Updates a document after an edit. Does nothing if the document was not indexed before. */
   changeDocument({ document, contentChanges }: Pick<vscode.TextDocumentChangeEvent, 'document' | 'contentChanges'>): void {
     const sent = this.sentDocuments.get(document.uri.toString());
     if (!sent) return;
@@ -99,7 +108,7 @@ export class SearchClient {
   closeDocument(document: vscode.TextDocument): void {
     const documentId = document.uri.toString(), sent = this.sentDocuments.get(documentId);
     if (!sent) return;
-    sent.indexing.cancel();
+    sent.indexingFlag.cancel();
     this.sentDocuments.delete(documentId);
     this.workers?.index.postMessage({ type: 'document/close', documentId } satisfies IndexWorkerMessage);
   }
@@ -107,62 +116,73 @@ export class SearchClient {
   /**
    * Searches the current text of a document.
    *
-   * @returns The result, or `undefined` if the search was cancelled or the document has changed since.
-   * @throws If a worker stops during the search and again when the search is repeated.
+   * @param query - The query, such as `spec.replicas`.
+   * @param cancellationFlag - A new flag for this search.
+   * @returns The result, or `undefined` if the search was cancelled or the document was edited or
+   * closed in the meantime.
+   * @throws If a worker stops during the search and stops again when the search is repeated.
    */
-  search(document: vscode.TextDocument, query: string, cancellation: CancellationFlag): Promise<SearchResult | undefined> {
-    return this.request(document, { type: 'search/file', query }, cancellation) as Promise<SearchResult | undefined>;
+  search(document: vscode.TextDocument, query: string, cancellationFlag: CancellationFlag): Promise<SearchResult | undefined> {
+    return this.request(document, { type: 'search/file', query }, cancellationFlag) as Promise<SearchResult | undefined>;
   }
 
   /**
    * Returns the path of the key at a position, or an empty string if there is none.
    *
-   * It returns `undefined` and throws in the same cases as `search`.
+   * The result is `undefined` if the document was edited or closed in the meantime.
+   *
+   * @throws In the same cases as `search`.
    */
   getPathAt(document: vscode.TextDocument, { line, character }: vscode.Position): Promise<string | undefined> {
     return this.request(document, { type: 'path/at', line, character }, new CancellationFlag()) as Promise<string | undefined>;
   }
 
-  /** Stops the workers. Open requests stay without an answer. */
+  /** Stops the workers. The promises of open requests stay pending. */
   dispose(): void {
     this.stopWorkers();
   }
 
+  /**
+   * Sends a new version to the index worker and cancels the indexing of the previous one.
+   *
+   * @returns The version number for the workers.
+   */
   private sendText(
     document: vscode.TextDocument,
     content: Pick<OpenDocumentMessage, 'type' | 'isJson' | 'source'> | Pick<ChangeDocumentMessage, 'type' | 'changes'>,
     transferList: ArrayBuffer[] = [],
   ): number {
     const documentId = document.uri.toString();
-    this.sentDocuments.get(documentId)?.indexing.cancel();
-    const version = ++this.lastVersion, indexing = new CancellationFlag();
-    const message: IndexWorkerMessage = { ...content, documentId, version, cancellation: indexing.memory };
+    this.sentDocuments.get(documentId)?.indexingFlag.cancel();
+    const version = ++this.lastVersion, indexingFlag = new CancellationFlag();
+    const message: IndexWorkerMessage = { ...content, documentId, version, cancellationMemory: indexingFlag.memory };
     this.getWorkers().index.postMessage(message, transferList);
-    this.sentDocuments.set(documentId, { documentVersion: document.version, version, indexing });
+    this.sentDocuments.set(documentId, { documentVersion: document.version, version, indexingFlag });
     return version;
   }
 
-  private request(document: vscode.TextDocument, content: RequestContent, cancellation: CancellationFlag): Promise<QueryResponse['result']> {
-    return new Promise((resolve, reject) => this.sendRequest({ document, content, cancellation, isRetry: false, resolve, reject }));
+  private request(document: vscode.TextDocument, content: RequestContent, cancellationFlag: CancellationFlag): Promise<QueryResponse['result']> {
+    return new Promise((resolve, reject) => this.sendRequest({ document, content, cancellationFlag, isRetry: false, resolve, reject }));
   }
 
+  /** Sends a request, together with the text of its document if the workers do not have it. */
   private sendRequest(request: PendingRequest): void {
-    const { document, content, cancellation } = request;
-    if (cancellation.isCancelled || document.isClosed) {
+    const { document, content, cancellationFlag } = request;
+    if (cancellationFlag.isCancelled || document.isClosed) {
       request.resolve(undefined);
       return;
     }
     const version = this.indexDocument(document), id = ++this.lastRequestId;
-    const message: QueryRequest = { ...content, id, documentId: document.uri.toString(), version, cancellation: cancellation.memory };
-    this.pending.set(id, request);
+    const message: QueryRequest = { ...content, id, documentId: document.uri.toString(), version, cancellationMemory: cancellationFlag.memory };
+    this.pendingRequests.set(id, request);
     this.getWorkers().query.postMessage(message);
   }
 
   private handleResponse({ id, documentId, version, result }: QueryResponse): void {
-    const request = this.pending.get(id);
-    this.pending.delete(id);
-    // A cancelled worker can still finish, so check again that the result is wanted and up to date.
-    const isCurrent = this.sentDocuments.get(documentId)?.version === version && !request?.cancellation.isCancelled;
+    const request = this.pendingRequests.get(id);
+    this.pendingRequests.delete(id);
+    // A result can arrive after a cancellation or an edit, so check that it is still wanted.
+    const isCurrent = this.sentDocuments.get(documentId)?.version === version && !request?.cancellationFlag.isCancelled;
     request?.resolve(isCurrent ? result : undefined);
   }
 
@@ -187,7 +207,7 @@ export class SearchClient {
     return worker;
   }
 
-  /** Repeats the open requests in new workers, which also sends their documents again. */
+  /** Starts new workers and repeats the open requests. A request that already failed once is rejected. */
   private restart(): void {
     for (const request of this.stopWorkers()) {
       if (request.isRetry) request.reject(new Error('the search worker stopped twice'));
@@ -195,14 +215,18 @@ export class SearchClient {
     }
   }
 
-  /** Stops both workers, because one is of no use without the other. Returns the open requests. */
+  /**
+   * Stops both workers, because one is of no use without the other.
+   *
+   * @returns The requests that were still open.
+   */
   private stopWorkers(): PendingRequest[] {
-    const requests = [...this.pending.values()];
+    const requests = [...this.pendingRequests.values()];
     void this.workers?.index.terminate();
     void this.workers?.query.terminate();
     this.workers = undefined;
     this.sentDocuments.clear();
-    this.pending.clear();
+    this.pendingRequests.clear();
     return requests;
   }
 }

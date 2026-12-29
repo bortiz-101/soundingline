@@ -1,7 +1,8 @@
 /**
- * Measures how soon results follow an edit or a cancellation, including the worker threads.
+ * Measures the time from an edit to new results, and how fast cancelled work stops.
  *
- * Usage: `npm run build`, then `npm run bench:edits`. See `engine.ts` for the version of Node.js.
+ * Usage: `npm run build`, then `npm run bench:edits`. To measure the version of Node.js that
+ * extensions run on, see `engine.ts`.
  *
  * @module
  */
@@ -16,7 +17,11 @@ const RUN_COUNT = 40;
 const text = readFileSync(join(import.meta.dirname, '../test/fixtures/generated/multi-10m.yaml'), 'utf8');
 const client = new SearchClient(join(import.meta.dirname, '../dist'));
 
-/** Measures an action several times, with a pause in between. */
+/**
+ * Repeats a measurement and prints the results.
+ *
+ * @param measure - Returns the measured time in milliseconds.
+ */
 async function report(name: string, measure: () => Promise<number>): Promise<void> {
   const times: number[] = [];
   for (let i = 0; i < RUN_COUNT; i++) {
@@ -28,7 +33,7 @@ async function report(name: string, measure: () => Promise<number>): Promise<voi
   console.log(`${name}: median ${percentile(0.5)} ms, P95 ${percentile(0.95)} ms (n=${times.length})`);
 }
 
-const search = (document: FakeDocument, query = 'spec.replicas', flag = new CancellationFlag()) => client.search(document.asDocument, query, flag);
+const search = (document: FakeDocument, query = 'spec.replicas', flag = new CancellationFlag()) => client.search(document.asTextDocument, query, flag);
 
 const document = new FakeDocument('10 MB', text);
 const startTime = performance.now();
@@ -55,9 +60,9 @@ await report('cancelled search in 50 MB ends', async () => {
 await report('cancelled indexing of 50 MB makes room for another file', async () => {
   client.changeDocument(large.replace(0, 0, '# edit\n'));
   await sleep(60); // The text is updated by now, and the scan is running.
-  client.closeDocument(small.asDocument);
-  const cancelled = Reflect.get(client, 'sentDocuments').get(large.uri).indexing as CancellationFlag, start = performance.now();
-  cancelled.cancel();
+  client.closeDocument(small.asTextDocument);
+  const indexingFlag = Reflect.get(client, 'sentDocuments').get(large.uri).indexingFlag as CancellationFlag, start = performance.now();
+  indexingFlag.cancel();
   await search(small, 'a');
   return performance.now() - start;
 });

@@ -1,15 +1,15 @@
 /**
- * Tests for applying edits. The result must equal the encoded text after the edit.
+ * Tests for applying edits.
  *
  * @module
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { findLineStarts } from '../../src/engine/scan.ts';
-import { applyChange, type Text } from '../../src/engine/textChange.ts';
+import { applyChange, type EncodedText } from '../../src/engine/textChange.ts';
 import { FakeDocument } from './fakeDocument.ts';
 
-const encode = (text: string): Text => {
+const encode = (text: string): EncodedText => {
   const source = new TextEncoder().encode(text);
   return { source, lineStarts: findLineStarts(source) };
 };

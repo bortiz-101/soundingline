@@ -337,9 +337,11 @@ function formatPath(index: DocumentIndex, record: number): string {
 /**
  * Returns the path of the key or list item at a position, or an empty string if there is none.
  *
- * Inside a value, this is the key of the value. On a line without a key, it is the closest key
- * around that line.
+ * - On a value, this is the key that the value belongs to.
+ * - Before the first key of a line, this is that key.
+ * - On an empty line or a comment line, this is the key that contains the line.
  *
+ * @param line - Line number, counted from 0.
  * @param character - Column in UTF-16 code units.
  */
 export function findPathAt(index: DocumentIndex, line: number, character: number): string {
@@ -357,7 +359,7 @@ export function findPathAt(index: DocumentIndex, line: number, character: number
     if (records[start + OFFSET_KEY_START] - (isQuoted ? 1 : 0) > position) break;
     found = record;
   }
-  // The closest key before the position can belong to a mapping or list that ended on an earlier line.
+  // That key can end on an earlier line. Its parents are then the only ones that contain this line.
   while (found >= 0 && records[found * RECORD_SIZE + OFFSET_VALUE_END] < lineStart) found = records[found * RECORD_SIZE + OFFSET_PARENT];
   return found < 0 ? '' : formatPath(index, found);
 }

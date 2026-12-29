@@ -34,7 +34,7 @@ code --extensionDevelopmentPath="$PWD" test/fixtures/generated
 | `npm test` | Runs both sets of tests |
 | `npm run fuzz` | Feeds damaged files to the search engine for 30 seconds |
 | `npm run bench` | Measures the search engine on a 10 MB file |
-| `npm run bench:edits` | Measures edits and cancellation with the worker threads. Run `npm run build` first. |
+| `npm run bench:edits` | Measures edits and cancellation. Run `npm run build` first. |
 
 The integration tests use a temporary profile and open no window. They look for VS Code at `/usr/share/code/code`. Set the `VSCODE` environment variable if yours is somewhere else.
 
@@ -44,10 +44,10 @@ The integration tests use a temporary profile and open no window. They look for 
 | --- | --- |
 | `src/extension.ts` | Registers the command |
 | `src/keyFinder.ts` | The list, the preview and the messages to the user |
-| `src/searchClient.ts` | Starts the two worker threads, sends edits and requests to them, and starts them again after an error |
+| `src/searchClient.ts` | Starts the two worker threads and sends edits and requests to them |
 | `src/engine/messages.ts` | The messages between the extension and the workers |
-| `src/engine/cancellation.ts` | Stops work that is no longer needed |
-| `src/engine/textChange.ts` | Applies edits to the text in the index worker |
+| `src/engine/cancellation.ts` | Lets the extension stop work in the threads |
+| `src/engine/textChange.ts` | Applies edits to a stored text |
 | `src/engine/indexWorker.ts` | Worker thread that indexes documents |
 | `src/engine/queryWorker.ts` | Worker thread that keeps the index of every open file and answers searches |
 | `src/engine/scan.ts` | Turns text into a list of keys |
@@ -57,21 +57,36 @@ The integration tests use a temporary profile and open no window. They look for 
 | `scripts/` | Checks of the source code |
 | `benchmarks/` | Performance measurements |
 
-Files in `src/engine/` do not import `vscode`, so they can be tested without it. `src/searchClient.ts` only uses its types, for the same reason.
+Files in `src/engine/` do not import `vscode`, so they can be tested without it. `src/searchClient.ts` imports only types from it, for the same reason.
 
 ## How the threads work together
 
-The index worker keeps the text of every open file and builds an index after each edit. The query worker keeps the finished indexes and answers requests. Documents, edits, indexes and results only move in messages, and the threads do not share them.
+The extension uses two worker threads, so that VS Code stays responsive:
 
-**Cancellation is the only exception.** A busy worker cannot receive messages, so the extension stops it through a small piece of shared memory. Keep to these rules when you change that code:
+- The **index worker** keeps the text of every open file and builds a new index after an edit.
+- The **query worker** keeps the finished indexes and answers requests.
 
-- Only the extension writes to a cancellation flag. Workers only read it.
-- Every search and every indexing run gets its own flag. A flag is never reset or used again.
-- Use `cancellation.ts` instead of `SharedArrayBuffer` or `Atomics`. The scanner and the queries only receive a function that returns true or false.
-- Do not share anything else.
+Text, edits, indexes and results move between threads in messages. The threads do not share this data. `src/engine/messages.ts` describes every message.
 
-**Cancellation saves time, but correctness does not depend on it.** Every message has a version number that only goes up. The query worker rejects an index that is older than the one it has, and the client drops an answer for an older text. A cancelled scan returns nothing, so an incomplete index cannot be published.
+### Cancellation
 
-**A cancelled edit still changes the text.** Only the indexing stops, because the next edit builds on the new text.
+A new edit or search makes the one before it unnecessary. A busy worker cannot receive a message that tells it to stop, so the extension sets a flag in shared memory instead. This is the only memory that threads share. Follow these rules when you change it:
 
-**If a worker stops because of an error,** the client starts both again, sends the documents again and repeats the open requests once. If a worker stops again, the user gets a message.
+- Only the extension writes to a flag. Workers only read it.
+- Every search and every indexing run gets its own flag. Never reset a flag or use it again.
+- Only `src/engine/cancellation.ts` uses `SharedArrayBuffer` and `Atomics`. The scanner and the queries receive a function that returns true or false.
+
+A cancelled edit still changes the text in the index worker. Only the indexing stops, because the next edit builds on the new text.
+
+### Outdated results
+
+Cancellation only saves time. These checks keep the results correct, even if cancelled work still finishes:
+
+- Every version of a text has a number that only goes up.
+- The query worker ignores an index that is older than the one it has.
+- The client ignores a result that belongs to an older text.
+- A cancelled scan returns nothing, so an incomplete index is never used.
+
+### Errors in a worker
+
+If a worker stops because of an error, the client starts both workers again and repeats the open requests once. If a worker stops again during a repeated request, the user sees a message.
