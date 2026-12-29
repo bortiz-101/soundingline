@@ -269,12 +269,13 @@ const tests: Record<string, () => Promise<unknown>> = {
       if (updatedEditor === editor) line = range?.start.line;
       update(updatedEditor, range);
     };
-    for (const [i, { line: expectedLine }] of sidebar.hits.entries()) {
-      await executeCommand('soundingline.results.focus');
-      await sleep(300); // VS Code draws and focuses the rows a little later.
-      await executeCommand(i === 0 ? 'list.focusFirst' : 'list.focusDown');
-      await executeCommand('list.select');
-      await waitUntil(`line ${expectedLine} is highlighted`, () => line === expectedLine);
+    // VS Code can only select a row from code if the tree has this method.
+    Object.assign(sidebar, { getParent: () => undefined });
+    for (const hit of sidebar.hits) {
+      await sidebar.treeView.reveal(hit, { select: true });
+      const { command, arguments: commandArguments } = sidebar.getTreeItem(hit).command!;
+      await executeCommand(command, ...commandArguments!);
+      await waitUntil(`line ${hit.line} is highlighted`, () => line === hit.line);
     }
     editor.selection = new vscode.Selection(1, 0, 1, 0);
     await waitUntil('highlight is removed', () => line === undefined);
