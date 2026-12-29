@@ -14,7 +14,7 @@ Each row shows the key, its parent path, the Kubernetes resource and the line nu
 
 | Key | Action |
 | --- | --- |
-| Up, Down | Shows the result in the editor without moving the cursor |
+| Up, Down | Highlights the result in the editor without moving the cursor |
 | Enter | Moves the cursor to the result |
 | Escape | Returns to the original cursor and scroll position |
 
@@ -26,7 +26,7 @@ Each row shows the key, its parent path, the Kubernetes resource and the line nu
 
 The results stay visible while you work. They update when you edit the file or switch to another one. Each row shows the key, the line number, the Kubernetes resource and the parent path. Point at a row to see the full path.
 
-Opening a result moves the cursor to the key and highlights its line. The highlight disappears when you move the cursor.
+When you open a result, the cursor moves to the key and the whole line is highlighted. A mark in the scroll bar shows where you are in the file. Both disappear when you move the cursor.
 
 | Key | Action |
 | --- | --- |

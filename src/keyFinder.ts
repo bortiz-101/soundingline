@@ -33,7 +33,10 @@ export class KeyFinder implements vscode.Disposable {
   /** Fires when results are added to the list. `elapsedMs` counts from the start of the search. */
   readonly onDidShowResults = this.showResultsEmitter.event;
 
-  /** @param client - Runs the searches. The caller keeps it informed about edits. */
+  /**
+   * @param client - Runs the searches. The caller keeps it informed about edits.
+   * @param highlight - Marks the current result in the editor. The list and the sidebar share it.
+   */
   constructor(client: SearchClient, highlight: ResultHighlight) {
     this.client = client;
     this.highlight = highlight;
@@ -77,7 +80,7 @@ export class KeyFinder implements vscode.Disposable {
     };
 
     const restoreEditor = () => {
-      this.highlight.update(editor);
+      this.highlight.clear(editor);
       editor.selections = originalSelections;
       editor.revealRange(originalRange, vscode.TextEditorRevealType.AtTop);
     };
@@ -104,7 +107,7 @@ export class KeyFinder implements vscode.Disposable {
       if (!result) return;
       const { hits, total } = result;
       quickPick.title = getResultNote(result);
-      if (total === 0) this.highlight.update(editor);
+      if (total === 0) this.highlight.clear(editor);
       quickPick.items = total > 0 ? hits.map(createHitItem) : [{ label: 'No matching keys', alwaysShow: true }];
       this.showResultsEmitter.fire({ query, elapsedMs: performance.now() - startTime });
     };
@@ -117,14 +120,14 @@ export class KeyFinder implements vscode.Disposable {
       quickPick.onDidChangeActive(([activeItem]) => {
         if (!activeItem?.hit) return;
         const range = getKeyRange(activeItem.hit);
-        this.highlight.update(editor, range);
+        this.highlight.show(editor, range);
         editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
       }),
       quickPick.onDidAccept(() => {
         const hit = quickPick.activeItems[0]?.hit;
         if (!hit) return;
         isAccepted = true;
-        this.highlight.update(editor);
+        this.highlight.clear(editor);
         const range = getKeyRange(hit);
         editor.selection = new vscode.Selection(range.start, range.end);
         editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);

@@ -259,8 +259,9 @@ const tests: Record<string, () => Promise<unknown>> = {
     await sidebar.search('kind'); // The first result is at the position where the cursor already is.
     const highlight = Reflect.get(sidebar, 'highlight');
     let line: number | undefined;
-    highlight.update = (_: vscode.TextEditor, range?: vscode.Range) => { line = range?.start.line; };
-    // VS Code can only select a row from code if the tree has this method.
+    highlight.show = (_: vscode.TextEditor, keyRange: vscode.Range) => { line = keyRange.start.line; };
+    highlight.clear = () => { line = undefined; };
+    // `reveal` needs this method. The extension itself never calls `reveal`.
     Object.assign(sidebar, { getParent: () => undefined });
     for (const hit of sidebar.hits) {
       await sidebar.treeView.reveal(hit, { select: true });
@@ -270,7 +271,9 @@ const tests: Record<string, () => Promise<unknown>> = {
     }
     editor.selection = new vscode.Selection(1, 0, 1, 0);
     await waitUntil('highlight is removed', () => line === undefined);
-    delete highlight.update; // Restores the original method.
+    // Restore the original methods.
+    delete highlight.show;
+    delete highlight.clear;
   },
 
   async 'the sidebar follows edits and the active file'() {

@@ -71,7 +71,7 @@ The checks also report how fast the search is. Slow results do not fail a check,
 | `src/keyFinder.ts` | The list that opens from the Command Palette, and its preview |
 | `src/sidebar.ts` | The search field and the results in the sidebar |
 | `src/activeFile.ts` | Finds the file to search, or explains why it cannot be searched |
-| `src/resultHighlight.ts` | Highlights a result in the editor |
+| `src/resultHighlight.ts` | Highlights the line and the key of a result in the editor |
 | `src/results.ts` | Helpers for showing results, shared by the list and the sidebar |
 | `src/searchClient.ts` | Starts the two worker threads and sends edits and requests to them |
 | `src/engine/messages.ts` | The messages between the extension and the workers |
@@ -99,7 +99,10 @@ The sidebar has two parts, because a tree in VS Code cannot contain a text field
 
 VS Code discards the page when the sidebar is hidden and loads it again later. The page then restores its text and sends the query again. The sidebar searches only while its results are visible.
 
-The sidebar and the list from the Command Palette use the same `SearchClient`, so each file is indexed only once.
+The sidebar and the list from the Command Palette share two objects:
+
+- `SearchClient` runs the searches, so each file is indexed only once.
+- `ResultHighlight` marks a result in the editor, so an editor never shows two highlights.
 
 ## How the threads work together
 

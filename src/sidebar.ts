@@ -56,7 +56,10 @@ export class Sidebar implements vscode.Disposable, vscode.WebviewViewProvider, v
   /** Tells VS Code to read the results again. */
   readonly onDidChangeTreeData = this.changeTreeDataEmitter.event;
 
-  /** @param client - Runs the searches. The caller keeps it informed about edits. */
+  /**
+   * @param client - Runs the searches. The caller keeps it informed about edits.
+   * @param highlight - Marks the current result in the editor. The list and the sidebar share it.
+   */
   constructor(client: SearchClient, highlight: ResultHighlight) {
     this.client = client;
     this.highlight = highlight;
@@ -122,13 +125,18 @@ export class Sidebar implements vscode.Disposable, vscode.WebviewViewProvider, v
     await this.refresh();
   }
 
-  /** Highlights the selected result while the cursor is at its key. Moving the cursor removes the highlight. */
+  /**
+   * Shows the highlight if the cursor is at the key of the selected result, and removes it otherwise.
+   *
+   * Opening a result moves the cursor there, so the highlight stays until the user moves the cursor.
+   */
   private updateHighlight(): void {
     const [hit] = this.treeView.visible ? this.treeView.selection : [];
-    const range = hit && getKeyRange(hit);
+    const keyRange = hit && getKeyRange(hit);
     for (const editor of vscode.window.visibleTextEditors) {
-      const isAtKey = range && editor.document === this.searchedDocument && editor.selection.active.isEqual(range.start);
-      this.highlight.update(editor, isAtKey ? range : undefined);
+      const isAtKey = editor.document === this.searchedDocument && keyRange?.start.isEqual(editor.selection.active);
+      if (isAtKey) this.highlight.show(editor, keyRange);
+      else this.highlight.clear(editor);
     }
   }
 
@@ -172,7 +180,7 @@ export class Sidebar implements vscode.Disposable, vscode.WebviewViewProvider, v
  * Creates the page with the search field.
  *
  * The security policy of the page blocks all network access. It allows only the script and the
- * styles below, which it recognizes by a random code. VS Code keeps the text of the field while
+ * styles below, which it recognizes by a random code (a nonce). VS Code keeps the text of the field while
  * the page is hidden.
  */
 function createSearchFieldHtml(): string {
