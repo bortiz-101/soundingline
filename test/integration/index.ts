@@ -110,8 +110,9 @@ const tests: Record<string, () => Promise<unknown>> = {
     const expected = quickPick.items.map((item) => item.description);
     const visited = [quickPick.activeItems[0]?.description];
     while (visited.length < expected.length) {
+      const [previousItem] = quickPick.activeItems;
       await executeCommand('workbench.action.quickOpenSelectNext');
-      await sleep(60);
+      await waitUntil('next row is active', () => quickPick.activeItems[0] !== previousItem);
       visited.push(quickPick.activeItems[0]?.description);
     }
     assert.ok(expected.length >= 6);
