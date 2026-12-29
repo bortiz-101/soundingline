@@ -7,7 +7,7 @@
  * @module
  */
 import * as vscode from 'vscode';
-import type { ResourceHit } from './engine/messages.ts';
+import type { Hit } from './engine/query.ts';
 import { KeyFinder } from './keyFinder.ts';
 import { ResultHighlight } from './resultHighlight.ts';
 import { copyPath } from './results.ts';
@@ -26,7 +26,7 @@ export interface TestApi {
  * @returns Access for the integration tests. Other extensions get nothing.
  */
 export function activate(context: vscode.ExtensionContext): TestApi | undefined {
-  const client = new SearchClient(__dirname);
+  const client = new SearchClient(context.asAbsolutePath('dist'));
   // Register these first. The client must know about an edit before the list and the sidebar search again.
   context.subscriptions.push(
     client,
@@ -41,7 +41,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     sidebar,
     vscode.commands.registerCommand('soundingline.find', () => keyFinder.show()),
     vscode.commands.registerCommand('soundingline.copyPath', () => keyFinder.copyPathAtCursor()),
-    vscode.commands.registerCommand('soundingline.copyResultPath', (hit: ResourceHit) => copyPath(hit.path)),
+    vscode.commands.registerCommand('soundingline.copyResultPath', (hit: Hit) => copyPath(hit.path)),
   );
   return context.extensionMode === vscode.ExtensionMode.Test ? { keyFinder, sidebar } : undefined;
 }

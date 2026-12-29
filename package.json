@@ -108,8 +108,7 @@
     "test:integration": "node test/integration/run.ts",
     "test": "npm run test:engine && npm run test:integration",
     "fuzz": "node test/engine/fuzz.ts",
-    "bench": "node benchmarks/engine.ts",
-    "bench:edits": "node benchmarks/edits.ts"
+    "bench": "node benchmarks/engine.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",

@@ -13,7 +13,7 @@
 import * as vscode from 'vscode';
 import { getSearchableEditor } from './activeFile.ts';
 import { CancellationFlag } from './engine/cancellation.ts';
-import type { ResourceHit } from './engine/messages.ts';
+import type { Hit } from './engine/query.ts';
 import type { ResultHighlight } from './resultHighlight.ts';
 import { getKeyRange, getResultNote, joinDetails, splitPath, WORKER_STOPPED_MESSAGE } from './results.ts';
 import type { SearchClient } from './searchClient.ts';
@@ -37,11 +37,11 @@ type SearchFieldMessage = SearchMessage | FocusResultsMessage;
  *
  * The results follow edits and the active file. Nothing is searched while the results are hidden.
  */
-export class Sidebar implements vscode.Disposable, vscode.WebviewViewProvider, vscode.TreeDataProvider<ResourceHit> {
+export class Sidebar implements vscode.Disposable, vscode.WebviewViewProvider, vscode.TreeDataProvider<Hit> {
   /** The results in the tree, in file order. */
-  hits: ResourceHit[] = [];
+  hits: Hit[] = [];
   /** The tree. Its message explains why there are no results, or that the results are not complete. */
-  readonly treeView: vscode.TreeView<ResourceHit>;
+  readonly treeView: vscode.TreeView<Hit>;
 
   private readonly client: SearchClient;
   private readonly highlight: ResultHighlight;
@@ -98,12 +98,12 @@ export class Sidebar implements vscode.Disposable, vscode.WebviewViewProvider, v
   }
 
   /** Called by VS Code to read the results. */
-  getChildren(): ResourceHit[] {
+  getChildren(): Hit[] {
     return this.hits;
   }
 
   /** Called by VS Code to create the row for a result. */
-  getTreeItem(hit: ResourceHit): vscode.TreeItem {
+  getTreeItem(hit: Hit): vscode.TreeItem {
     const { key, parentPath } = splitPath(hit.path), line = `line ${hit.line + 1}`;
     const { start } = getKeyRange(hit);
     return {
@@ -167,7 +167,7 @@ export class Sidebar implements vscode.Disposable, vscode.WebviewViewProvider, v
   }
 
   /** @param message - Shown above the results. */
-  private showResults(document: vscode.TextDocument | undefined, hits: ResourceHit[], message?: string): void {
+  private showResults(document: vscode.TextDocument | undefined, hits: Hit[], message?: string): void {
     this.searchedDocument = document;
     this.hits = hits;
     this.treeView.message = message;

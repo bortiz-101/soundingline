@@ -26,15 +26,10 @@ parentPort!.on('message', (message: IndexWorkerMessage) => {
   }
 
   // Update the text even if the indexing is already cancelled, because the next change needs it.
-  let text: EncodedText, isJson: boolean;
-  if (message.type === 'document/open') {
-    text = { source: message.source, lineStarts: findLineStarts(message.source) };
-    isJson = message.isJson;
-  } else {
-    const document = documents.get(documentId)!;
-    text = message.changes.reduce(applyChange, document);
-    isJson = document.isJson;
-  }
+  const { isJson } = message.type === 'document/open' ? message : documents.get(documentId)!;
+  const text: EncodedText = message.type === 'document/open'
+    ? { source: message.source, lineStarts: findLineStarts(message.source) }
+    : message.changes.reduce(applyChange, documents.get(documentId)!);
   documents.set(documentId, { ...text, isJson });
 
   const index = scan(text.source, isJson, createCancellationCheck(message.cancellationMemory), text.lineStarts);

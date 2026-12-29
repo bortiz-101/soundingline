@@ -15,7 +15,7 @@
  * @module
  */
 import type { CancellationMemory } from './cancellation.ts';
-import type { Hit } from './query.ts';
+import type { SearchResult } from './query.ts';
 import type { DocumentIndex } from './scan.ts';
 import type { TextChange } from './textChange.ts';
 
@@ -95,22 +95,6 @@ export type QueryRequest = SearchFileMessage | PathAtMessage;
 
 /** Messages that the query worker accepts. */
 export type QueryWorkerMessage = PublishIndexMessage | CloseDocumentMessage | QueryRequest;
-
-/** A search hit and the Kubernetes resource that contains it. */
-export interface ResourceHit extends Hit {
-  /** Kind and name, such as `Deployment/web`. Empty if the document has neither. */
-  resource: string;
-}
-
-/** The matches of a search. */
-export interface SearchResult {
-  /** The first matches, in file order. */
-  hits: ResourceHit[];
-  /** Number of matches, including those not in `hits`. */
-  total: number;
-  /** True if the file contains templates, which can make results incomplete. */
-  isApproximate: boolean;
-}
 
 /** Reply of the query worker. Every request gets exactly one. */
 export interface QueryResponse {

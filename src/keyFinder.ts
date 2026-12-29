@@ -9,7 +9,7 @@
 import * as vscode from 'vscode';
 import { getSearchableEditor } from './activeFile.ts';
 import { CancellationFlag } from './engine/cancellation.ts';
-import type { ResourceHit, SearchResult } from './engine/messages.ts';
+import type { Hit, SearchResult } from './engine/query.ts';
 import type { ResultHighlight } from './resultHighlight.ts';
 import { copyPath, getKeyRange, getResultNote, joinDetails, splitPath, WORKER_STOPPED_MESSAGE } from './results.ts';
 import type { SearchClient } from './searchClient.ts';
@@ -18,7 +18,7 @@ const copyPathButton: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon
 
 /** A row in the list. The row that reports no matches has no `hit`. */
 interface HitItem extends vscode.QuickPickItem {
-  hit?: ResourceHit;
+  hit?: Hit;
 }
 
 /** Runs the commands on the active editor. */
@@ -162,7 +162,7 @@ async function getEditorOrShowReason(): Promise<vscode.TextEditor | undefined> {
  * The key comes first and its parent path second. VS Code cuts off long rows on the right, and
  * the key is the most useful part of a path.
  */
-function createHitItem(hit: ResourceHit): HitItem {
+function createHitItem(hit: Hit): HitItem {
   const { key, parentPath } = splitPath(hit.path);
   return {
     label: key,

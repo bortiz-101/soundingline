@@ -4,7 +4,7 @@
  * @module
  */
 import * as vscode from 'vscode';
-import type { ResourceHit, SearchResult } from './engine/messages.ts';
+import type { Hit, SearchResult } from './engine/query.ts';
 
 /** Shown when a search fails even after the workers were started again. */
 export const WORKER_STOPPED_MESSAGE = 'The search worker stopped twice while it read this file.';
@@ -38,7 +38,7 @@ export function getResultNote({ hits, total, isApproximate }: SearchResult): str
 }
 
 /** Returns the position of the key in the document. */
-export function getKeyRange(hit: ResourceHit): vscode.Range {
+export function getKeyRange(hit: Hit): vscode.Range {
   return new vscode.Range(hit.line, hit.startCharacter, hit.line, hit.endCharacter);
 }
 

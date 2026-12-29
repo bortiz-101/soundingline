@@ -61,6 +61,7 @@ The path is also a valid query, so you can paste it into a search to find the ke
 
 - The last part of a path can be incomplete. The other parts must match a whole key.
 - Upper and lower case are treated as equal unless the path or value contains a capital letter. The same rule applies to the resource after `@`.
+- Results show the resource in the same form, such as `Deployment/web`. Add `@` in front of it to search only there.
 - A key that contains dots is also found without quotes, as long as nothing else matches.
 - Inside quotes, write `\"` for a quote and `\\` for a backslash.
 
