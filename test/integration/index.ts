@@ -7,11 +7,11 @@ import assert from 'node:assert/strict';
 import { appendFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as vscode from 'vscode';
-import type { KeyFinder } from '../../src/keyFinder.ts';
+import type { TestApi } from '../../src/extension.ts';
 
 const { executeCommand } = vscode.commands;
 
-let keyFinder: KeyFinder;
+let keyFinder: TestApi['keyFinder'], sidebar: TestApi['sidebar'];
 
 /** Writes a line that `run.ts` prints after VS Code exits. */
 function log(message: string): void {
@@ -54,6 +54,12 @@ async function search(query: string): Promise<number> {
   subscription.dispose();
   await sleep(100); // VS Code reports the selected row a little later.
   return elapsedMs!;
+}
+
+/** Opens the sidebar and waits until its search field has reported its text. */
+async function openSidebar(): Promise<void> {
+  await executeCommand('workbench.view.extension.soundingline');
+  await waitUntil('sidebar is ready', () => sidebar.treeView.visible && Reflect.get(sidebar, 'query') !== undefined);
 }
 
 async function pressEscape(): Promise<void> {
@@ -104,8 +110,9 @@ const tests: Record<string, () => Promise<unknown>> = {
     const expected = quickPick.items.map((item) => item.description);
     const visited = [quickPick.activeItems[0]?.description];
     while (visited.length < expected.length) {
+      const [previousItem] = quickPick.activeItems;
       await executeCommand('workbench.action.quickOpenSelectNext');
-      await sleep(60);
+      await waitUntil('next row is active', () => quickPick.activeItems[0] !== previousItem);
       visited.push(quickPick.activeItems[0]?.description);
     }
     assert.ok(expected.length >= 6);
@@ -235,6 +242,65 @@ const tests: Record<string, () => Promise<unknown>> = {
     }
   },
 
+  async 'the sidebar lists results'() {
+    await openText(sampleText);
+    await openSidebar();
+    await sidebar.search('containers.image');
+    assert.deepEqual(sidebar.hits.map((hit) => sidebar.getTreeItem(hit)).map(({ label, description }) => [label, description]), [
+      ['image', 'line 7  ·  Deployment/web  ·  spec.containers[0]'],
+      ['image', 'line 8  ·  Deployment/web  ·  spec.containers[1]'],
+    ]);
+    await sidebar.search('nothing');
+    assert.deepEqual([sidebar.hits, sidebar.treeView.message], [[], 'No matching keys']);
+  },
+
+  async 'the sidebar opens and highlights a result until the cursor moves'() {
+    const editor = await openText(sampleText);
+    await openSidebar();
+    await sidebar.search('kind'); // The first result is at the position where the cursor already is.
+    const highlight = Reflect.get(sidebar, 'highlight');
+    let line: number | undefined;
+    highlight.show = (_: vscode.TextEditor, keyRange: vscode.Range) => { line = keyRange.start.line; };
+    highlight.clear = () => { line = undefined; };
+    // `reveal` needs this method. The extension itself never calls `reveal`.
+    Object.assign(sidebar, { getParent: () => undefined });
+    for (const hit of sidebar.hits) {
+      await sidebar.treeView.reveal(hit, { select: true });
+      const { command, arguments: commandArguments } = sidebar.getTreeItem(hit).command!;
+      await executeCommand(command, ...commandArguments!);
+      await waitUntil(`line ${hit.line} is highlighted`, () => line === hit.line);
+    }
+    editor.selection = new vscode.Selection(1, 0, 1, 0);
+    await waitUntil('highlight is removed', () => line === undefined);
+    // Restore the original methods.
+    delete highlight.show;
+    delete highlight.clear;
+  },
+
+  async 'the sidebar follows edits and the active file'() {
+    const editor = await openText('first: 1\n');
+    await openSidebar();
+    await sidebar.search('first');
+    await editor.edit((builder) => builder.insert(new vscode.Position(0, 0), 'other: 1\n'));
+    await waitUntil('line is updated', () => sidebar.hits[0]?.line === 1);
+    await openText('a: {first: 1}\n');
+    await waitUntil('results of the other file', () => sidebar.hits[0]?.path === '.a.first');
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content: 'first', language: 'plaintext' }));
+    await waitUntil('explanation', () => sidebar.treeView.message === 'Open a YAML or JSON file first.');
+    assert.deepEqual(sidebar.hits, []);
+  },
+
+  async 'a hidden sidebar does not search'() {
+    const editor = await openText('first: 1\n');
+    await openSidebar();
+    await sidebar.search('first');
+    await executeCommand('workbench.view.explorer');
+    await waitUntil('sidebar is hidden', () => !sidebar.treeView.visible);
+    await editor.edit((builder) => builder.insert(new vscode.Position(0, 0), 'other: 1\n'));
+    await sleep(300);
+    assert.equal(sidebar.hits[0].line, 0);
+  },
+
   async 'time from query to results in a 10 MB file'() {
     await vscode.window.showTextDocument(getWorkspaceFile('multi-10m.yaml'));
     await openQuickPick();
@@ -272,15 +338,17 @@ const tests: Record<string, () => Promise<unknown>> = {
     const messages: string[] = [];
     // The original function is not restored, because this is the last test.
     (vscode.window as { showInformationMessage: unknown }).showInformationMessage = async (message: string) => { messages.push(message); };
+    await openSidebar();
+    await waitUntil('explanation in the sidebar', () => /over 50 MB/.test(sidebar.treeView.message ?? ''));
     await executeCommand('soundingline.find');
-    assert.match(messages.join(), /files over 50 MB are not supported/);
+    assert.match(messages.join(), /Files over 50 MB are not supported/);
     assert.equal(keyFinder.quickPick, undefined);
   },
 };
 
 /** Runs all tests. VS Code calls this function and reports failure if it throws. */
 export async function run(): Promise<void> {
-  keyFinder = await vscode.extensions.getExtension('BrianOrtiz.soundingline')!.activate();
+  ({ keyFinder, sidebar } = await vscode.extensions.getExtension('BrianOrtiz.soundingline')!.activate());
   log(`VS Code ${vscode.version}`);
   let failureCount = 0;
   for (const [name, test] of Object.entries(tests)) {
