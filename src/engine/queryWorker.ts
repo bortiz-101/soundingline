@@ -4,7 +4,8 @@
  * @module
  */
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads';
-import type { PublishIndexMessage, QueryWorkerMessage, ResourceHit, SearchFileMessage, SearchResponse } from './messages.ts';
+import { createCancellationCheck } from './cancellation.ts';
+import type { PublishIndexMessage, QueryRequest, QueryResponse, QueryWorkerMessage, ResourceHit } from './messages.ts';
 import { Query, readText, type Hit } from './query.ts';
 import {
   KIND_DOCUMENT, OFFSET_KEY_END, OFFSET_KEY_START, OFFSET_LINE, OFFSET_META, OFFSET_PARENT, OFFSET_VALUE_END,
@@ -15,36 +16,47 @@ const MAX_HITS = 200;
 
 /** The newest index of each document. */
 const published = new Map<string, PublishIndexMessage>();
-/** Searches for a version that is not indexed yet. */
-let waitingSearches: SearchFileMessage[] = [];
+/** Requests for a version that is not indexed yet. */
+let waitingRequests: QueryRequest[] = [];
 
 function handleMessage(message: QueryWorkerMessage): void {
+  const { documentId } = message;
   switch (message.type) {
     case 'index/publish': {
-      published.set(message.documentId, message);
-      const searches = waitingSearches;
-      waitingSearches = [];
-      searches.forEach(searchFile);
+      // An older index never replaces a newer one.
+      if (message.version <= (published.get(documentId)?.version ?? 0)) break;
+      published.set(documentId, message);
+      const requests = waitingRequests;
+      waitingRequests = [];
+      requests.forEach(answer);
       break;
     }
-    case 'document/close':
-      published.delete(message.documentId);
+    case 'document/close': {
+      published.delete(documentId);
+      const isClosed = (request: QueryRequest) => request.documentId === documentId;
+      for (const { id, version } of waitingRequests.filter(isClosed)) respond({ id, documentId, version });
+      waitingRequests = waitingRequests.filter((request) => !isClosed(request));
       break;
-    case 'search/file':
-      searchFile(message);
-      break;
+    }
+    default:
+      answer(message);
   }
 }
 
-function searchFile(message: SearchFileMessage): void {
-  const current = published.get(message.documentId);
-  if (!current || current.version < message.version) {
-    waitingSearches.push(message);
+function answer(request: QueryRequest): void {
+  const { id, documentId } = request;
+  const current = published.get(documentId);
+  if (!current || current.version < request.version) {
+    waitingRequests.push(request);
     return;
   }
-  const { index } = current;
-  const { hits, total } = new Query(message.query).run(index, MAX_HITS);
-  const response: SearchResponse = { id: message.id, hits: addResources(index, hits), total, isApproximate: index.isApproximate };
+  const { index, version } = current;
+  const found = new Query(request.query).run(index, MAX_HITS, createCancellationCheck(request.cancellation));
+  const result = found && { hits: addResources(index, found.hits), total: found.total, isApproximate: index.isApproximate };
+  respond({ id, documentId, version, result });
+}
+
+function respond(response: QueryResponse): void {
   parentPort!.postMessage(response);
 }
 

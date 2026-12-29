@@ -52,11 +52,13 @@
     "lint": "biome lint --error-on-warnings",
     "check-imports": "node scripts/checkImports.ts",
     "pretest:integration": "npm run build && esbuild test/integration/index.ts --bundle --platform=node --format=cjs --target=node22 --external:vscode --outfile=out/integration.cjs",
+    "pretest:engine": "npm run build",
     "test:engine": "node --test \"test/engine/*.test.ts\"",
     "test:integration": "node test/integration/run.ts",
     "test": "npm run test:engine && npm run test:integration",
     "fuzz": "node test/engine/fuzz.ts",
-    "bench": "node benchmarks/engine.ts"
+    "bench": "node benchmarks/engine.ts",
+    "bench:edits": "node benchmarks/edits.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
