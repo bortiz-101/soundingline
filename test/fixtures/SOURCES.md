@@ -12,7 +12,8 @@ Run `npm run fixtures` to create the fixtures in `test/fixtures/generated/`. The
 | [YAML test suite](https://github.com/yaml/yaml-test-suite) | data-2022-01-17 | MIT | Tests for unusual YAML syntax |
 | `torture.yaml` | in this repository | Apache-2.0 | Quoted keys, flow collections, multi-line text, block scalars, anchors |
 
-Two fixtures are not published files:
+The script changes some of these files:
 
 - `multi-10m.yaml` joins the manifests of several projects into one file.
+- `helm-templates.yaml` joins all templates of the chart into one file.
 - `unicode-1m.yaml` replaces descriptions with text in several scripts and emoji. It uses Windows line endings and a byte order mark.

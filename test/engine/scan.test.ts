@@ -14,6 +14,7 @@ import { scan } from '../../src/engine/scan.ts';
 
 const encoder = new TextEncoder();
 
+/** A key as both parsers report it. The `yaml` package knows nothing about Kubernetes resources. */
 type Key = Omit<Hit, 'resource'>;
 
 function listKeys(text: string, isJson = false): Key[] {

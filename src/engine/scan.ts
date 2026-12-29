@@ -116,7 +116,7 @@ const BLOCK_INDENT = 0;
 const BLOCK_IS_SEQUENCE = 1;
 /** Record that holds the collection. */
 const BLOCK_OWNER = 2;
-/** Record that receives the next value. */
+/** Record that receives the next value. This is the owner until the collection has a key or an item. */
 const BLOCK_CURRENT = 3;
 const BLOCK_ITEM_COUNT = 4;
 
@@ -169,6 +169,9 @@ export function scan(
  *
  * Methods that take `position` and `end` read the source from `position` up to, but not
  * including, `end`. In block content, `end` is the end of the current line.
+ *
+ * Some methods look one or more bytes ahead. After the last byte, the source returns `undefined`,
+ * which is not equal to any character, so this needs no extra check.
  */
 class Scanner {
   private readonly source: Uint8Array<ArrayBuffer>;
@@ -309,7 +312,7 @@ class Scanner {
     return end;
   }
 
-  /** Checks for a document marker, which is `---` or `...` followed by white space. */
+  /** Checks for a document marker, which is `---` or `...` followed by white space or the end of the source. */
   private isDocumentMarker(position: number, char: number): boolean {
     const source = this.source;
     if (source[position] !== char || source[position + 1] !== char || source[position + 2] !== char) return false;

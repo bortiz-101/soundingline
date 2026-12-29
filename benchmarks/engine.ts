@@ -26,9 +26,10 @@ async function measure(action: () => unknown): Promise<number> {
 /**
  * Repeats a measurement and prints the results.
  *
- * @param run - Returns the measured time in milliseconds.
+ * @param count - How often to repeat it.
+ * @param run - Returns the measured time in milliseconds. Receives the number of the repetition.
  */
-async function report(name: string, count: number, run: (i: number) => Promise<number>): Promise<void> {
+async function report(name: string, count: number, run: (repetition: number) => Promise<number>): Promise<void> {
   const times: number[] = [];
   for (let i = 0; i < count; i++) times.push(await run(i));
   times.sort((a, b) => a - b);
@@ -43,7 +44,7 @@ console.log(`first index: ${(await measure(() => scan(source, false))).toFixed(1
 await report('later index', 30, () => measure(() => scan(source, false)));
 const index = scan(source, false);
 const queries = ['e', 'spec.replicas', 'spec.**.image', 'image: argo', 'labels.app', '@Deployment spec.replicas'];
-await report('query', 300, (i) => measure(() => new Query(queries[i % queries.length]).run(index, 200)));
+await report('query', 300, (repetition) => measure(() => new Query(queries[repetition % queries.length]).run(index, 200)));
 
 // The rest uses the worker threads.
 const client = new SearchClient(join(import.meta.dirname, '../dist'));

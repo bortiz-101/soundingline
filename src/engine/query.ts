@@ -38,7 +38,7 @@ export interface Hit {
   startCharacter: number;
   /** Column after the key. */
   endCharacter: number;
-  /** Kind and name of the Kubernetes resource, such as `Deployment/web`. Empty if the document has neither. */
+  /** The Kubernetes resource that contains the match, such as `Deployment/web`. Empty if there is none. */
   resource: string;
 }
 
@@ -179,14 +179,18 @@ export class Query {
       if (skipsDocument || !this.matchesRecord(index, record)) continue;
       total++;
       if (hits.length === limit) continue;
-      resource ??= readResource(index, document).filter(Boolean).join('/');
+      if (resource === undefined) {
+        const { kind, name } = readResource(index, document);
+        resource = [kind, name].filter(Boolean).join('/'); // A query accepts this form after `@`.
+      }
       hits.push(createHit(index, record, resource));
     }
     return { hits, total, isApproximate: index.isApproximate };
   }
 
+  /** Checks whether a document contains the resource after the `@` of the query. */
   private matchesResource(index: DocumentIndex, document: number): boolean {
-    const [kind, name] = readResource(index, document);
+    const { kind, name } = readResource(index, document);
     return isSameName(kind, this.resourceKind) && (this.resourceName === '' || isSameName(name, this.resourceName));
   }
 
@@ -284,8 +288,15 @@ function readUnquotedValue(index: DocumentIndex, start: number): string {
   return value.length > 1 && (value[0] === '"' || value[0] === "'") ? value.slice(1, -1) : value;
 }
 
-/** Reads the kind and name of the Kubernetes resource in a document. Each is empty if the document has none. If a key is repeated, the first one counts. */
-function readResource(index: DocumentIndex, document: number): [kind: string, name: string] {
+/**
+ * Reads the kind and name of the Kubernetes resource in a document.
+ *
+ * Each one is empty if the document does not have it. If a key appears more than once, as in some
+ * templates, the first one counts.
+ *
+ * @param document - Record number of the document.
+ */
+function readResource(index: DocumentIndex, document: number): { kind: string; name: string } {
   const { records } = index;
   let kind = '', name = '', metadata = -1;
   for (let record = document + 1; record < index.recordCount && (kind === '' || name === ''); record++) {
@@ -301,7 +312,7 @@ function readResource(index: DocumentIndex, document: number): [kind: string, na
       metadata = record;
     }
   }
-  return [kind, name];
+  return { kind, name };
 }
 
 function createHit(index: DocumentIndex, record: number, resource: string): Hit {

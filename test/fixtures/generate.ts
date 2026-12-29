@@ -101,7 +101,7 @@ function readDocuments(fileName: string): string[] {
 
 const endWithNewline = (text: string): string => text.replace(/\n?$/, '\n');
 
-/** Real manifests from several projects, joined until the file has 10 MB. */
+/** The manifests of several projects, joined until the file has 10 MB. */
 function writeMultiDocumentFile(): void {
   let text = '';
   for (const document of [...prometheus, ...argo, ...certManager, ...istio, ...oldPrometheus, ...oldPrometheus]) {
