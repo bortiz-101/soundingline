@@ -78,8 +78,15 @@ function readSource(fileName: string): string {
   return fs.readFileSync(path.join(downloadsFolder, fileName), 'utf8');
 }
 
-/** Unpacks an archive. The paths are relative, because some versions of `tar` read `C:` as the name of a computer. */
-function unpackSource(fileName: string, folder: string, ...options: string[]): void {
+/**
+ * Extracts a downloaded archive into a folder.
+ *
+ * The path of the archive is relative, because some versions of `tar` read the `C:` in a Windows
+ * path as the name of another computer.
+ *
+ * @param options - More options for `tar`.
+ */
+function extractSource(fileName: string, folder: string, ...options: string[]): void {
   const archive = path.relative(folder, path.join(downloadsFolder, fileName)).replaceAll('\\', '/');
   execFileSync('tar', [...options, '-xzf', archive], { cwd: folder });
 }
@@ -143,7 +150,7 @@ function writeLargeJson(): void {
 
 /** The templates of a Helm chart, both as separate files and joined into one. */
 function writeHelmTemplates(): void {
-  unpackSource('kps.tgz', outputFolder);
+  extractSource('kps.tgz', outputFolder);
   fs.renameSync(path.join(outputFolder, 'kube-prometheus-stack'), path.join(outputFolder, 'helm-chart'));
   const templatesFolder = path.join(outputFolder, 'helm-chart', 'templates');
   const templates = fs.readdirSync(templatesFolder, { recursive: true, encoding: 'utf8' })
@@ -157,8 +164,8 @@ function writeHelmTemplates(): void {
 function writeYamlTestSuite(): void {
   const folder = path.join(outputFolder, 'yaml-test-suite');
   fs.mkdirSync(folder);
-  // The excluded folders only contain links to the same tests, and Windows cannot always create links.
-  unpackSource('yaml-test-suite.tgz', folder, '--strip-components=1', '--exclude=*/name', '--exclude=*/tags');
+  // The excluded folders contain only links to the same tests. Windows cannot always create links.
+  extractSource('yaml-test-suite.tgz', folder, '--strip-components=1', '--exclude=*/name', '--exclude=*/tags');
 }
 
 /** Damages every third document in one of four ways. The other documents stay valid. */

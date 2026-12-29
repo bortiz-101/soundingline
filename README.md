@@ -50,9 +50,11 @@ The path is also a valid query, so you can paste it into the list to find the ke
 
 ## Supported systems
 
-Soundingline needs VS Code 1.100 or later. The same package works on Windows, macOS and Linux.
+Soundingline works on Windows, macOS and Linux. It needs VS Code 1.100 or later.
 
-It also works with Remote SSH, including servers that run Alpine Linux. The search then runs on the server, next to your files. Alpine turns off port forwarding for SSH, which VS Code needs. If you cannot connect, set `AllowTcpForwarding yes` in `/etc/ssh/sshd_config` on the server.
+It also works with Remote SSH. The search then runs on the server, next to your files.
+
+**Servers with Alpine Linux:** VS Code needs SSH port forwarding, which Alpine turns off by default. If you cannot connect, set `AllowTcpForwarding yes` in `/etc/ssh/sshd_config` on the server and restart the SSH service.
 
 ## Limits
 

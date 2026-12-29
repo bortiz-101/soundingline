@@ -1,2 +1,2 @@
-# Windows also gets the original line endings, because tests compare exact positions.
+# Use the same line endings on every system. The tests compare exact positions in files.
 * text=auto eol=lf

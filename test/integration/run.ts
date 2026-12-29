@@ -1,13 +1,15 @@
 /**
  * Runs the integration tests in VS Code.
  *
- * Usage: `npm run test:integration -- [package]`. With the path of a `.vsix` file, the script
- * installs that package and tests it. Otherwise it tests the code in this repository.
+ * Usage: `npm run test:integration -- [package]`
  *
- * The first run downloads VS Code. Set the environment variable `VSCODE_VERSION` to use a version
- * other than the newest one, such as `1.100.0`.
+ * - Without an argument, the script tests the code in this repository.
+ * - With the path of a `.vsix` file, it installs that package and tests it.
  *
- * The tests use a temporary profile, so your own settings are not affected.
+ * The first run downloads the newest version of VS Code. To test another version, set the
+ * environment variable `VSCODE_VERSION`, for example to `1.100.0`.
+ *
+ * The tests use a temporary profile, so your own settings do not change.
  *
  * @module
  */
@@ -19,7 +21,8 @@ import { downloadAndUnzipVSCode, resolveCliArgsFromVSCodeExecutablePath } from '
 
 const isWindows = process.platform === 'win32';
 const repositoryFolder = join(import.meta.dirname, '../..');
-// VS Code creates a socket in its profile. On macOS, the usual temporary folder makes its path too long.
+// VS Code creates a socket in its profile, and macOS limits the length of its path. The default
+// temporary folder on macOS is too long for that.
 const temporaryFolder = mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'soundingline-'));
 const workspaceFolder = join(temporaryFolder, 'workspace');
 const logFile = join(temporaryFolder, 'result.txt');
@@ -42,25 +45,32 @@ copyFileSync(join(repositoryFolder, 'test/fixtures/generated/multi-10m.yaml'), j
 const env: NodeJS.ProcessEnv = { ...process.env, SOUNDINGLINE_LOG: logFile };
 delete env.ELECTRON_RUN_AS_NODE;
 const profileArguments = [`--user-data-dir=${join(temporaryFolder, 'user')}`, `--extensions-dir=${join(temporaryFolder, 'extensions')}`];
-const vscode = await downloadAndUnzipVSCode(process.env.VSCODE_VERSION);
+const vscodeExecutable = await downloadAndUnzipVSCode(process.env.VSCODE_VERSION);
 
-/** Installs a package in the temporary profile and returns the folder that VS Code creates for it. */
+/**
+ * Installs a package in the temporary profile.
+ *
+ * @param file - Path of the `.vsix` file.
+ * @returns The folder that VS Code created for the extension.
+ */
 function installPackage(file: string): string {
-  const [command] = resolveCliArgsFromVSCodeExecutablePath(vscode);
-  // Windows can only start the `.cmd` file of VS Code through a shell, which needs quotes around paths.
-  const quote = (text: string) => (isWindows ? `"${text}"` : text);
-  const commandArguments = [...profileArguments, '--install-extension', resolve(file)].map(quote);
-  spawnSync(quote(command), commandArguments, { env, stdio: 'inherit', shell: isWindows });
+  const [cliPath] = resolveCliArgsFromVSCodeExecutablePath(vscodeExecutable);
+  // On Windows, the command line tool is a `.cmd` file. It needs a shell, and the shell needs quotes
+  // around paths that contain spaces.
+  const quoteForShell = (text: string) => (isWindows ? `"${text}"` : text);
+  const cliArguments = [...profileArguments, '--install-extension', resolve(file)].map(quoteForShell);
+  spawnSync(quoteForShell(cliPath), cliArguments, { env, stdio: 'inherit', shell: isWindows });
   const [folder] = globSync(join(temporaryFolder, 'extensions/brianortiz.soundingline-*'));
-  // The tests replace a function of VS Code. The extension only sees this if both are in the same folder.
+  // One test replaces a function of the VS Code API. VS Code gives each extension its own copy of
+  // the API, so the tests must be in the folder of the extension.
   cpSync(join(repositoryFolder, 'out'), join(folder, 'out'), { recursive: true });
   return folder;
 }
 
 const extensionFolder = process.argv[2] ? installPackage(process.argv[2]) : repositoryFolder;
-const { status, stdout, stderr } = spawnSync(vscode, [
+const { status, stdout, stderr } = spawnSync(vscodeExecutable, [
   workspaceFolder,
-  // Linux runs without a window. The sandbox of VS Code needs permissions that a download does not have.
+  // On Linux, the tests need no screen. The sandbox of VS Code only works in an installed copy.
   ...(process.platform === 'linux' ? ['--ozone-platform=headless', '--no-sandbox'] : []),
   '--disable-gpu',
   '--disable-extensions',

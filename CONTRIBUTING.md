@@ -37,12 +37,31 @@ code --extensionDevelopmentPath="$PWD" test/fixtures/generated
 | `npm run bench` | Measures the search engine on a 10 MB file |
 | `npm run bench:edits` | Measures edits and cancellation. Run `npm run build` first. |
 
-The integration tests download VS Code once and use a temporary profile, so they do not change your settings. On Windows and macOS, a window opens during the tests.
+### Integration tests
 
-- To test a specific version of VS Code, set `VSCODE_VERSION`, for example to `1.100.0`.
-- To test the package instead of the source code, run `npm run package`, then `npm run test:integration -- soundingline.vsix`.
+The integration tests run in a separate copy of VS Code with a temporary profile, so your own settings do not change. The first run downloads that copy. On Windows and macOS, a window opens during the tests.
 
-Every pull request builds the package once and tests it on Linux, Windows and macOS, and in the oldest supported version of VS Code. The engine tests also run on Alpine Linux. See `.github/workflows/ci.yml`.
+By default, the tests use your source code and the newest version of VS Code. To test the package that users install:
+
+```bash
+npm run package
+npm run test:integration -- soundingline.vsix
+```
+
+To test another version of VS Code, set the environment variable `VSCODE_VERSION`, for example to `1.100.0`.
+
+### Checks on pull requests
+
+GitHub runs these checks for every pull request. You can find them in `.github/workflows/ci.yml`.
+
+| Check | What it does |
+| --- | --- |
+| Check and package | Runs the type, lint and import checks and builds the package |
+| Linux, Windows, macOS | Runs all tests on that system. The integration tests install the package from the first check. |
+| Linux, oldest VS Code | Does the same with VS Code 1.100, the oldest version that the extension supports |
+| Alpine | Runs the engine tests. VS Code has no desktop version for Alpine Linux. |
+
+The checks also report how fast the search is. Slow results do not fail a check, because the speed of these computers varies.
 
 ## Find your way around
 
@@ -58,7 +77,7 @@ Every pull request builds the package once and tests it on Linux, Windows and ma
 | `src/engine/queryWorker.ts` | Worker thread that keeps the index of every open file and answers searches |
 | `src/engine/scan.ts` | Turns text into a list of keys |
 | `src/engine/query.ts` | Reads a query and finds the keys that match |
-| `src/engine/files.ts` | Reads files from disk, but only inside the workspace. The search does not use it yet. |
+| `src/engine/files.ts` | Reads files from the workspace. The search does not use it yet. |
 | `test/engine/`, `test/integration/` | Tests without and with VS Code |
 | `test/fixtures/` | Test files and the script that builds them |
 | `scripts/` | Checks of the source code |

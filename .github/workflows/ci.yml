@@ -1,4 +1,5 @@
-# Builds one package and tests it on every supported system. Nothing is published.
+# Checks every pull request. The package is built once, and every system tests that same file.
+# Nothing is published.
 name: CI
 
 on: pull_request
@@ -6,7 +7,7 @@ on: pull_request
 permissions:
   contents: read
 
-# A new commit makes the run for the previous one unnecessary.
+# A new commit stops the run for the previous one.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -17,18 +18,26 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - run: npm ci --ignore-scripts
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm run check-imports
-      - run: npm run package
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Check types
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Check imports
+        run: npm run check-imports
+      - name: Build the package
+        run: npm run package
+      - name: Save the package for the other jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
           path: soundingline.vsix
@@ -37,46 +46,58 @@ jobs:
   test:
     name: ${{ matrix.name }}
     needs: package
-    runs-on: ${{ matrix.system }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: Linux, system: ubuntu-24.04, vscode: stable }
-          - { name: 'Linux, oldest VS Code', system: ubuntu-24.04, vscode: 1.100.0 }
-          - { name: Windows, system: windows-2025, vscode: stable }
-          - { name: macOS, system: macos-15, vscode: stable }
+          - { name: Linux, os: ubuntu-24.04, vscode-version: stable }
+          - { name: 'Linux, oldest VS Code', os: ubuntu-24.04, vscode-version: 1.100.0 }
+          - { name: Windows, os: windows-2025, vscode-version: stable }
+          - { name: macOS, os: macos-15, vscode-version: stable }
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Get the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: package
-      - run: npm ci --ignore-scripts
-      - run: npm run fixtures
-      - run: npm run test:engine
-      - run: npm run test:integration -- soundingline.vsix
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Create the test files
+        run: npm run fixtures
+      - name: Test the engine
+        run: npm run test:engine
+      - name: Test the package in VS Code
+        run: npm run test:integration -- soundingline.vsix
         env:
-          VSCODE_VERSION: ${{ matrix.vscode }}
-      # The times differ between runs, so they are only reported.
-      - run: npm run bench && npm run bench:edits
+          VSCODE_VERSION: ${{ matrix.vscode-version }}
+      # Only a report. The speed of these computers varies too much to fail a check.
+      - name: Measure the speed
+        run: npm run bench && npm run bench:edits
 
-  # VS Code only runs on Alpine as a server, for example with Remote SSH or in a container. This job
-  # tests everything except the user interface.
+  # VS Code has no desktop version for Alpine Linux, but it runs there as a server for Remote SSH.
+  # This job tests everything that does not need a window.
   alpine:
     name: Alpine
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     container: node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: npm ci --ignore-scripts
-      - run: npm run fixtures
-      - run: npm run test:engine
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Create the test files
+        run: npm run fixtures
+      - name: Test the engine
+        run: npm run test:engine
