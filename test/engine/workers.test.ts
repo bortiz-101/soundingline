@@ -11,7 +11,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { MessageChannel, Worker, type MessagePort } from 'node:worker_threads';
 import { CancellationFlag } from '../../src/engine/cancellation.ts';
-import type { IndexWorkerMessage, PublishIndexMessage, QueryResponse, QueryWorkerMessage, SearchResult } from '../../src/engine/messages.ts';
+import type { IndexWorkerMessage, PublishIndexMessage, QueryResponse, QueryWorkerMessage } from '../../src/engine/messages.ts';
+import type { SearchResult } from '../../src/engine/query.ts';
 import { scan } from '../../src/engine/scan.ts';
 
 const encode = (text: string) => new TextEncoder().encode(text);

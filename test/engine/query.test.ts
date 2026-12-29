@@ -81,7 +81,7 @@ test('every path finds its own key again', () => {
 
 test('the limit applies to the hits and not to the total', () => {
   const { hits, total } = new Query('replicas').run(index, 2);
-  assert.deepEqual([hits.length, total], [2, 4]);
+  assert.deepEqual([hits.map((hit) => hit.resource), total], [['Deployment/web', 'Deployment/api'], 4]);
 });
 
 test('finds the path at a position', () => {

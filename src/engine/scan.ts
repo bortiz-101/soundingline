@@ -29,7 +29,7 @@ export const OFFSET_VALUE_END = 4;
 export const OFFSET_LINE = 5;
 /** Position within the parent list, counted from 0, or -1 if this is not a list item. */
 export const OFFSET_ITEM_INDEX = 6;
-/** Three small numbers packed together: `recordKind | valueKind << 8 | flags << 16`. */
+/** Three small numbers packed together: `recordKind | valueKind << 8 | flags << 16`. The only flag is `FLAG_QUOTED`. */
 export const OFFSET_META = 7;
 
 /** The record is a whole document. */
@@ -54,8 +54,6 @@ export const VALUE_ALIAS = 5;
 
 /** The key was written in quotes. */
 export const FLAG_QUOTED = 1;
-/** The key is the YAML merge key, `<<`. */
-export const FLAG_MERGE = 2;
 
 /** Something the scanner could not read. Scanning continues after a problem. */
 export interface Problem {
@@ -98,7 +96,6 @@ const DASH = 45;
 const DOT = 46;
 const SLASH = 47;
 const COLON = 58;
-const LESS_THAN = 60;
 const GREATER_THAN = 62;
 const QUESTION_MARK = 63;
 const LEFT_BRACKET = 91;
@@ -186,13 +183,12 @@ class Scanner {
 
   private line = 0;
   private isStopped = false;
-  private isDocumentOpen = false;
   /** Byte position after the last token. Closing a collection uses it as the collection's end. */
   private lastEnd = 0;
   private blockFrames = new Int32Array(64 * FRAME_SIZE);
   /** Record of the last key written as `? key`, until its value is found. Otherwise -1. */
   private explicitKey = -1;
-  /** Start of the innermost block frame, or a negative number if there is none. */
+  /** Start of the innermost block frame, or a negative number if no document is open. */
   private topFrame = -FRAME_SIZE;
   private flowFrames = new Int32Array(64 * FRAME_SIZE);
 
@@ -240,17 +236,12 @@ class Scanner {
   // Documents and block frames
 
   private openDocument(position: number): void {
-    this.isDocumentOpen = true;
     const document = this.addRecord(-1, position, position, -1, KIND_DOCUMENT);
-    this.topFrame = -FRAME_SIZE;
     this.pushBlockFrame(-1, 0, document);
-    this.blockFrames[this.topFrame + BLOCK_CURRENT] = document;
   }
 
   private closeDocument(): void {
-    if (!this.isDocumentOpen) return;
     while (this.topFrame >= 0) this.popBlockFrame();
-    this.isDocumentOpen = false;
   }
 
   private pushBlockFrame(indent: number, isSequence: number, owner: number): void {
@@ -260,7 +251,7 @@ class Scanner {
     frames[top + BLOCK_INDENT] = indent;
     frames[top + BLOCK_IS_SEQUENCE] = isSequence;
     frames[top + BLOCK_OWNER] = owner;
-    frames[top + BLOCK_CURRENT] = 0;
+    frames[top + BLOCK_CURRENT] = owner;
     frames[top + BLOCK_ITEM_COUNT] = 0;
   }
 
@@ -282,7 +273,7 @@ class Scanner {
 
   private byteOrderMarkLength(): number {
     const source = this.source;
-    return source.length >= 3 && source[0] === 0xef && source[1] === 0xbb && source[2] === 0xbf ? 3 : 0;
+    return source[0] === 0xef && source[1] === 0xbb && source[2] === 0xbf ? 3 : 0;
   }
 
   /** Returns the end of a line, without its line break. */
@@ -321,18 +312,13 @@ class Scanner {
   /** Checks for a document marker, which is `---` or `...` followed by white space. */
   private isDocumentMarker(position: number, char: number): boolean {
     const source = this.source;
-    if (
-      position + 3 > source.length
-      || source[position] !== char || source[position + 1] !== char || source[position + 2] !== char
-    ) return false;
-    if (position + 3 === source.length) return true;
+    if (source[position] !== char || source[position + 1] !== char || source[position + 2] !== char) return false;
     const next = source[position + 3];
-    return next === SPACE || next === TAB || next === NEWLINE || next === CARRIAGE_RETURN;
+    return next === undefined || next === SPACE || next === TAB || next === NEWLINE || next === CARRIAGE_RETURN;
   }
 
   private isTemplateStart(position: number): boolean {
-    const source = this.source;
-    return position + 1 < source.length && source[position] === LEFT_BRACE && source[position + 1] === LEFT_BRACE;
+    return this.source[position] === LEFT_BRACE && this.source[position + 1] === LEFT_BRACE;
   }
 
   /** Returns the position after the `}}` that closes the template at `position`. */
@@ -397,12 +383,12 @@ class Scanner {
         return;
       }
       // A directive such as `%YAML 1.2` belongs to the document that follows it.
-      if (char === PERCENT && !this.isDocumentOpen) {
+      if (char === PERCENT && this.topFrame < 0) {
         this.line++;
         return;
       }
     }
-    if (!this.isDocumentOpen) this.openDocument(position);
+    if (this.topFrame < 0) this.openDocument(position);
     if (char === LEFT_BRACE && this.isTemplateStart(position)) {
       // Skip lines that contain only a template, such as `{{- if .Values.enabled }}`.
       const templateEnd = this.findTemplateEnd(position);
@@ -529,7 +515,7 @@ class Scanner {
    */
   private scanBlockValue(position: number, end: number, indent: number): void {
     const source = this.source;
-    if (position < end && source[position] !== HASH) position = this.skipProperties(position, end);
+    position = this.skipProperties(position, end);
     if (position >= end || source[position] === HASH) {
       this.line++;
       return;
@@ -631,7 +617,7 @@ class Scanner {
       const char = source[next];
       if (char === quote) {
         // Two single quotes in a row stand for one.
-        if (quote === SINGLE_QUOTE && next + 1 < length && source[next + 1] === SINGLE_QUOTE) {
+        if (quote === SINGLE_QUOTE && source[next + 1] === SINGLE_QUOTE) {
           next++;
           continue;
         }
@@ -650,9 +636,6 @@ class Scanner {
 
   /** Adds a record and returns its number. */
   private addRecord(parent: number, keyStart: number, keyEnd: number, itemIndex: number, meta: number): number {
-    if (keyEnd - keyStart === 2 && this.source[keyStart] === LESS_THAN && this.source[keyStart + 1] === LESS_THAN) {
-      meta |= FLAG_MERGE << 16;
-    }
     const start = this.recordCount * RECORD_SIZE;
     if (start === this.records.length) this.records = doubled(this.records);
     const records = this.records;
@@ -736,11 +719,11 @@ class Scanner {
         if (!isJson && this.isDocumentMarker(position, DASH)) return length;
       } else if (
         char === HASH && !isJson
-        || char === SLASH && isJson && position + 1 < length && source[position + 1] === SLASH
+        || char === SLASH && isJson && source[position + 1] === SLASH
       ) {
         position = source.indexOf(NEWLINE, position);
         if (position < 0) return length;
-      } else if (char === SLASH && isJson && position + 1 < length && source[position + 1] === ASTERISK) {
+      } else if (char === SLASH && isJson && source[position + 1] === ASTERISK) {
         let end = position + 2;
         while (end + 1 < length && !(source[end] === ASTERISK && source[end + 1] === SLASH)) end++;
         if (end + 1 >= length) return length;
@@ -853,7 +836,7 @@ class Scanner {
       if (isSequence && !isValue && !isJson) {
         // A list item written as `[key: value]` is a mapping with one key.
         const next = this.skipFlowSpace(end);
-        if (next < source.length && source[next] === COLON) {
+        if (source[next] === COLON) {
           const item = frames[top + FLOW_CURRENT];
           this.setValueKind(item * RECORD_SIZE, VALUE_MAPPING);
           this.records[item * RECORD_SIZE + OFFSET_VALUE_START] = position;
@@ -878,9 +861,8 @@ class Scanner {
 
   /** Checks whether a `?` or `:` in a flow collection stands alone. Otherwise it is part of a text. */
   private isFlowIndicator(position: number): boolean {
-    if (position + 1 >= this.source.length) return true;
     const next = this.source[position + 1];
-    return next === SPACE || next === TAB || next === NEWLINE || next === CARRIAGE_RETURN || next === COMMA
+    return next === undefined || next === SPACE || next === TAB || next === NEWLINE || next === CARRIAGE_RETURN || next === COMMA
       || next === LEFT_BRACKET || next === RIGHT_BRACKET || next === LEFT_BRACE || next === RIGHT_BRACE;
   }
 

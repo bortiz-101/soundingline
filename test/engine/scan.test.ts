@@ -14,8 +14,10 @@ import { scan } from '../../src/engine/scan.ts';
 
 const encoder = new TextEncoder();
 
-function listKeys(text: string, isJson = false): Hit[] {
-  return new Query('*').run(scan(encoder.encode(text), isJson), Infinity).hits;
+type Key = Omit<Hit, 'resource'>;
+
+function listKeys(text: string, isJson = false): Key[] {
+  return new Query('*').run(scan(encoder.encode(text), isJson), Infinity).hits.map(({ resource: _, ...key }) => key);
 }
 
 const listPaths = (text: string, isJson = false): string[] => listKeys(text, isJson).map((hit) => hit.path);
@@ -25,9 +27,9 @@ const listPaths = (text: string, isJson = false): string[] => listKeys(text, isJ
  *
  * A key that is a list or a mapping has no name, so its path contains `""`.
  */
-function listKeysWithYaml(text: string): Hit[] {
+function listKeysWithYaml(text: string): Key[] {
   const lineCounter = new LineCounter();
-  const hits: Hit[] = [];
+  const hits: Key[] = [];
   const visit = (node: unknown, path: string): void => {
     if (isSeq(node)) for (const [i, item] of node.items.entries()) visit(item, `${path}[${i}]`);
     if (!isMap(node)) return;
@@ -77,8 +79,8 @@ const knownDifferences: Record<string, string> = {
 test('finds the same paths as the yaml package in the YAML test suite', () => {
   const folder = join(import.meta.dirname, '../fixtures/generated/yaml-test-suite');
   const names = readdirSync(folder, { recursive: true, encoding: 'utf8' })
-    // `name` and `tags` contain links to the same tests. An `error` file marks invalid YAML.
-    .filter((file) => file.endsWith('in.yaml') && !/^(name|tags)\b/.test(file) && !existsSync(join(folder, file, '../error')))
+    // An `error` file marks invalid YAML.
+    .filter((file) => file.endsWith('in.yaml') && !existsSync(join(folder, file, '../error')))
     .map((file) => file.slice(0, -'/in.yaml'.length));
   assert.equal(names.length, 308);
   const differences = names.filter((name) => {

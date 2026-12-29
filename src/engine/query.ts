@@ -38,14 +38,18 @@ export interface Hit {
   startCharacter: number;
   /** Column after the key. */
   endCharacter: number;
+  /** Kind and name of the Kubernetes resource, such as `Deployment/web`. Empty if the document has neither. */
+  resource: string;
 }
 
 /** The result of running a query. */
-export interface QueryResult {
+export interface SearchResult {
   /** The first matches, in file order. */
   hits: Hit[];
   /** Number of matches, including those not in `hits`. */
   total: number;
+  /** True if the file contains templates, which can make results incomplete. */
+  isApproximate: boolean;
 }
 
 const encoder = new TextEncoder();
@@ -145,9 +149,9 @@ export class Query {
    * @param isCancelled - Checked regularly, so that a long search can stop early.
    * @returns The result, or `undefined` if the search was cancelled.
    */
-  run(index: DocumentIndex, limit: number): QueryResult;
-  run(index: DocumentIndex, limit: number, isCancelled: IsCancelled): QueryResult | undefined;
-  run(index: DocumentIndex, limit: number, isCancelled?: IsCancelled): QueryResult | undefined {
+  run(index: DocumentIndex, limit: number): SearchResult;
+  run(index: DocumentIndex, limit: number, isCancelled: IsCancelled): SearchResult | undefined;
+  run(index: DocumentIndex, limit: number, isCancelled?: IsCancelled): SearchResult | undefined {
     const segments = this.segments;
     let result = this.search(index, limit, isCancelled);
     // `labels.app.kubernetes.io/name` can also mean one key with dots in its name. Join more and
@@ -161,43 +165,29 @@ export class Query {
     return result;
   }
 
-  private search(index: DocumentIndex, limit: number, isCancelled?: IsCancelled): QueryResult | undefined {
+  private search(index: DocumentIndex, limit: number, isCancelled?: IsCancelled): SearchResult | undefined {
     const hits: Hit[] = [];
-    let total = 0, skipsDocument = false;
+    let total = 0, document = 0, skipsDocument = false, resource: string | undefined;
     for (let record = 0; record < index.recordCount; record++) {
       if ((record & 8191) === 0 && isCancelled !== undefined && isCancelled()) return undefined;
       if ((index.records[record * RECORD_SIZE + OFFSET_META] & 255) === KIND_DOCUMENT) {
-        skipsDocument = this.resourceKind !== '' && !this.matchesResource(index, record);
+        document = record;
+        resource = undefined;
+        skipsDocument = this.resourceKind !== '' && !this.matchesResource(index, document);
         continue;
       }
       if (skipsDocument || !this.matchesRecord(index, record)) continue;
       total++;
-      if (hits.length < limit) hits.push(createHit(index, record));
+      if (hits.length === limit) continue;
+      resource ??= readResource(index, document).filter(Boolean).join('/');
+      hits.push(createHit(index, record, resource));
     }
-    return { hits, total };
+    return { hits, total, isApproximate: index.isApproximate };
   }
 
-  /** Checks the kind and name of the Kubernetes resource in a document. */
   private matchesResource(index: DocumentIndex, document: number): boolean {
-    const { records } = index;
-    let hasKind = false, hasName = this.resourceName === '', metadata = -1;
-    for (let record = document + 1; record < index.recordCount; record++) {
-      const start = record * RECORD_SIZE, parent = records[start + OFFSET_PARENT];
-      if ((records[start + OFFSET_META] & 255) === KIND_DOCUMENT) break;
-      if (parent === document) {
-        const key = readKey(index, start);
-        if (key === 'kind') {
-          if (!isSameName(readUnquotedValue(index, start), this.resourceKind)) return false;
-          hasKind = true;
-        }
-        if (key === 'metadata') metadata = record;
-      } else if (parent === metadata && readKey(index, start) === 'name') {
-        if (this.resourceName !== '' && !isSameName(readUnquotedValue(index, start), this.resourceName)) return false;
-        hasName = true;
-      }
-      if (hasKind && hasName) return true;
-    }
-    return false;
+    const [kind, name] = readResource(index, document);
+    return isSameName(kind, this.resourceKind) && (this.resourceName === '' || isSameName(name, this.resourceName));
   }
 
   private matchesRecord(index: DocumentIndex, record: number): boolean {
@@ -281,7 +271,7 @@ function skipItems({ records }: DocumentIndex, record: number): number {
 }
 
 /** Decodes part of the source. */
-export function readText({ source }: DocumentIndex, start: number, end: number): string {
+function readText({ source }: DocumentIndex, start: number, end: number): string {
   return Buffer.from(source.buffer, source.byteOffset + start, end - start).toString('utf8');
 }
 
@@ -294,7 +284,27 @@ function readUnquotedValue(index: DocumentIndex, start: number): string {
   return value.length > 1 && (value[0] === '"' || value[0] === "'") ? value.slice(1, -1) : value;
 }
 
-function createHit(index: DocumentIndex, record: number): Hit {
+/** Reads the kind and name of the Kubernetes resource in a document. Each is empty if the document has none. If a key is repeated, the first one counts. */
+function readResource(index: DocumentIndex, document: number): [kind: string, name: string] {
+  const { records } = index;
+  let kind = '', name = '', metadata = -1;
+  for (let record = document + 1; record < index.recordCount && (kind === '' || name === ''); record++) {
+    const start = record * RECORD_SIZE, parent = records[start + OFFSET_PARENT];
+    if ((records[start + OFFSET_META] & 255) === KIND_DOCUMENT) break;
+    if (parent !== document && parent !== metadata) continue;
+    const key = readKey(index, start);
+    if (parent === metadata) {
+      if (key === 'name') name ||= readUnquotedValue(index, start);
+    } else if (key === 'kind') {
+      kind ||= readUnquotedValue(index, start);
+    } else if (key === 'metadata') {
+      metadata = record;
+    }
+  }
+  return [kind, name];
+}
+
+function createHit(index: DocumentIndex, record: number, resource: string): Hit {
   const { source, records } = index;
   const start = record * RECORD_SIZE, keyStart = records[start + OFFSET_KEY_START];
   let lineStart = keyStart;
@@ -305,6 +315,7 @@ function createHit(index: DocumentIndex, record: number): Hit {
     line: records[start + OFFSET_LINE],
     startCharacter,
     endCharacter: startCharacter + countUtf16Units(source, keyStart, records[start + OFFSET_KEY_END]),
+    resource,
   };
 }
 

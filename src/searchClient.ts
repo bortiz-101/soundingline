@@ -11,8 +11,9 @@ import type * as vscode from 'vscode';
 import { CancellationFlag } from './engine/cancellation.ts';
 import type {
   ChangeDocumentMessage, IndexWorkerMessage, OpenDocumentMessage, PathAtMessage, QueryRequest, QueryResponse,
-  SearchFileMessage, SearchResult,
+  SearchFileMessage,
 } from './engine/messages.ts';
+import type { SearchResult } from './engine/query.ts';
 
 /** Applying a change copies the text, so the client sends the whole text if there are more changes than this. */
 const MAX_CHANGES = 10;
