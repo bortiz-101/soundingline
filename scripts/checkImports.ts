@@ -15,7 +15,7 @@ import packageJson from '../package.json' with { type: 'json' };
 const allowedModules: Record<string, string[]> = {
   'src/extension.ts': ['vscode'],
   'src/keyFinder.ts': ['vscode'],
-  'src/searchClient.ts': ['vscode', 'node:path', 'node:worker_threads'],
+  'src/searchClient.ts': ['node:path', 'node:worker_threads'],
   'src/engine/indexWorker.ts': ['node:worker_threads'],
   'src/engine/queryWorker.ts': ['node:worker_threads'],
 };

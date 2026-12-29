@@ -1,31 +1,39 @@
 /**
- * The "Find Key in Current File" command.
+ * The "Find Key in Current File" and "Copy Path at Cursor" commands.
  *
- * The command opens a list that updates while the user types. Moving through the list shows each
- * result in the editor.
+ * The first one opens a list that updates while the user types. Moving through the list shows
+ * each result in the editor.
  *
  * @module
  */
 import * as vscode from 'vscode';
-import type { ResourceHit } from './engine/messages.ts';
+import { CancellationFlag } from './engine/cancellation.ts';
+import type { ResourceHit, SearchResult } from './engine/messages.ts';
 import { SearchClient } from './searchClient.ts';
 
 /** VS Code does not share files above this size with extensions. */
 const MAX_SHARED_FILE_SIZE = 50 * 1024 * 1024;
 const SUPPORTED_EXTENSIONS = /\.(ya?ml|json|jsonc)$/i;
 const SUPPORTED_LANGUAGES = /^(yaml|jsonc?|helm|dockercompose)$/;
+const WORKER_STOPPED_MESSAGE = 'Soundingline: the search worker stopped twice while it read this file.';
+
+const copyPathButton: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('copy'), tooltip: 'Copy Path' };
 
 /** A row in the list. The row that reports no matches has no `hit`. */
 interface HitItem extends vscode.QuickPickItem {
   hit?: ResourceHit;
 }
 
-/** Finds keys in the active editor and previews them while the user moves through the list. */
+/** Runs the commands on the active editor. */
 export class KeyFinder implements vscode.Disposable {
   /** The open list, or `undefined` if there is none. */
   quickPick: vscode.QuickPick<HitItem> | undefined;
 
-  private readonly client = new SearchClient();
+  private readonly client = new SearchClient(__dirname);
+  private readonly documentSubscriptions = [
+    vscode.workspace.onDidChangeTextDocument((event) => this.client.changeDocument(event)),
+    vscode.workspace.onDidCloseTextDocument((document) => this.client.closeDocument(document)),
+  ];
   private readonly lineDecoration = vscode.window.createTextEditorDecorationType({
     isWholeLine: true,
     backgroundColor: new vscode.ThemeColor('editor.rangeHighlightBackground'),
@@ -39,34 +47,45 @@ export class KeyFinder implements vscode.Disposable {
   readonly onDidShowResults = this.showResultsEmitter.event;
 
   dispose(): void {
+    for (const subscription of this.documentSubscriptions) subscription.dispose();
     this.client.dispose();
     this.lineDecoration.dispose();
     this.keyDecoration.dispose();
     this.showResultsEmitter.dispose();
   }
 
+  /** Copies the path of the key at the cursor. The path is also a query that finds this key. */
+  async copyPathAtCursor(): Promise<void> {
+    const editor = await getSupportedEditor();
+    if (!editor) return;
+    try {
+      const path = await this.client.getPathAt(editor.document, editor.selection.active);
+      if (path) await copyPath(path);
+      else if (path === '') void vscode.window.showInformationMessage('Soundingline: there is no key at the cursor.');
+    } catch {
+      void vscode.window.showErrorMessage(WORKER_STOPPED_MESSAGE);
+    }
+  }
+
   /** Opens the list for the active editor, or explains why its file cannot be searched. */
   async show(): Promise<void> {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor || !SUPPORTED_EXTENSIONS.test(editor.document.uri.path) && !SUPPORTED_LANGUAGES.test(editor.document.languageId)) {
-      // A file that is too large has a tab, but VS Code provides no editor or document for it.
-      const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
-      const isTooLarge = !editor && input instanceof vscode.TabInputText
-        && (await vscode.workspace.fs.stat(input.uri)).size > MAX_SHARED_FILE_SIZE;
-      void vscode.window.showInformationMessage(isTooLarge
-        ? 'Soundingline: files over 50 MB are not supported, because VS Code does not share them with extensions.'
-        : 'Soundingline: open a YAML or JSON file first.');
-      return;
-    }
+    const editor = await getSupportedEditor();
+    if (!editor) return;
 
     const originalSelections = editor.selections;
     const originalRange = editor.visibleRanges[0];
     const quickPick = vscode.window.createQuickPick<HitItem>();
     this.quickPick = quickPick;
     quickPick.placeholder = 'Key or path, for example containers.image or @Deployment/web spec.replicas';
-    /** Number of the newest search. Results of older searches are ignored. */
-    let latestSearch = 0;
+    let latestSearchFlag = new CancellationFlag();
     let isAccepted = false;
+
+    /** Cancels the current search and returns the flag for the next one. Only the newest search can show results. */
+    const replaceSearchFlag = () => {
+      latestSearchFlag.cancel();
+      latestSearchFlag = new CancellationFlag();
+      return latestSearchFlag;
+    };
 
     const clearPreview = () => {
       editor.setDecorations(this.lineDecoration, []);
@@ -79,7 +98,7 @@ export class KeyFinder implements vscode.Disposable {
     };
 
     const search = async () => {
-      const currentSearch = ++latestSearch;
+      const searchFlag = replaceSearchFlag();
       const startTime = performance.now();
       const query = quickPick.value.trim();
       quickPick.busy = query !== '';
@@ -88,10 +107,17 @@ export class KeyFinder implements vscode.Disposable {
         restoreEditor();
         return;
       }
-      const { hits, total, isApproximate } = await this.client.search(editor.document, query);
+      let result: SearchResult | undefined;
+      try {
+        result = await this.client.search(editor.document, query, searchFlag);
+      } catch {
+        if (searchFlag === latestSearchFlag) void vscode.window.showErrorMessage(WORKER_STOPPED_MESSAGE);
+      }
       // Every keystroke and every edit starts a new search, so these results can be out of date.
-      if (currentSearch !== latestSearch) return;
+      if (searchFlag !== latestSearchFlag) return;
       quickPick.busy = false;
+      if (!result) return;
+      const { hits, total, isApproximate } = result;
       const notes = [];
       if (total > hits.length) notes.push(`First ${hits.length} of ${total} matches`);
       if (isApproximate) notes.push('Template: results are approximate');
@@ -123,9 +149,10 @@ export class KeyFinder implements vscode.Disposable {
         editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
         quickPick.hide();
       }),
+      quickPick.onDidTriggerItemButton(({ item }) => copyPath(item.hit!.path)),
       quickPick.onDidHide(() => {
         if (!isAccepted) restoreEditor();
-        latestSearch++; // Ignore results that are still on their way.
+        replaceSearchFlag();
         this.quickPick = undefined;
         for (const subscription of subscriptions) subscription.dispose();
         quickPick.dispose();
@@ -135,6 +162,26 @@ export class KeyFinder implements vscode.Disposable {
     // Start indexing now, so that the index is ready when the user types.
     this.client.indexDocument(editor.document);
   }
+}
+
+/** Returns the active editor. If its file cannot be searched, explains why and returns `undefined`. */
+async function getSupportedEditor(): Promise<vscode.TextEditor | undefined> {
+  const editor = vscode.window.activeTextEditor;
+  if (editor && (SUPPORTED_EXTENSIONS.test(editor.document.uri.path) || SUPPORTED_LANGUAGES.test(editor.document.languageId))) return editor;
+  // A file that is too large has a tab, but VS Code provides no editor or document for it.
+  const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+  const isTooLarge = !editor && input instanceof vscode.TabInputText
+    && (await vscode.workspace.fs.stat(input.uri)).size > MAX_SHARED_FILE_SIZE;
+  void vscode.window.showInformationMessage(isTooLarge
+    ? 'Soundingline: files over 50 MB are not supported, because VS Code does not share them with extensions.'
+    : 'Soundingline: open a YAML or JSON file first.');
+  return undefined;
+}
+
+/** Copies a path to the clipboard and confirms it in the status bar. */
+async function copyPath(path: string): Promise<void> {
+  await vscode.env.clipboard.writeText(path);
+  vscode.window.setStatusBarMessage('Soundingline: path copied', 3000);
 }
 
 function getKeyRange(hit: ResourceHit): vscode.Range {
@@ -155,6 +202,7 @@ function createHitItem(hit: ResourceHit): HitItem {
     label: path.slice(keyStart),
     description: [parentPath, hit.resource, `line ${hit.line + 1}`].filter(Boolean).join('  ·  '),
     alwaysShow: true, // Without this, VS Code hides rows that do not contain the typed text.
+    buttons: [copyPathButton],
     hit,
   };
 }

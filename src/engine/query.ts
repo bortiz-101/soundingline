@@ -4,10 +4,11 @@
  * @module
  */
 import {
-  KIND_DOCUMENT, KIND_ITEM, KIND_KEY, OFFSET_ITEM_INDEX, OFFSET_KEY_END, OFFSET_KEY_START, OFFSET_LINE, OFFSET_META,
+  FLAG_QUOTED, KIND_DOCUMENT, KIND_ITEM, KIND_KEY, OFFSET_ITEM_INDEX, OFFSET_KEY_END, OFFSET_KEY_START, OFFSET_LINE, OFFSET_META,
   OFFSET_PARENT, OFFSET_VALUE_END, OFFSET_VALUE_START, RECORD_SIZE, VALUE_BLOCK_SCALAR, VALUE_SCALAR,
   type DocumentIndex, type IsCancelled,
 } from './scan.ts';
+import { toByteOffset } from './textChange.ts';
 
 /** Matches a key by name. */
 const SEGMENT_KEY = 0;
@@ -331,4 +332,34 @@ function formatPath(index: DocumentIndex, record: number): string {
     }
   }
   return path;
+}
+
+/**
+ * Returns the path of the key or list item at a position, or an empty string if there is none.
+ *
+ * - On a value, this is the key that the value belongs to.
+ * - Before the first key of a line, this is that key.
+ * - On an empty line or a comment line, this is the key that contains the line.
+ *
+ * @param line - Line number, counted from 0.
+ * @param character - Column in UTF-16 code units.
+ */
+export function findPathAt(index: DocumentIndex, line: number, character: number): string {
+  const { source, records, lineStarts } = index;
+  const lineStart = lineStarts[line];
+  let position = lineStart;
+  while (source[position] === 32 || source[position] === 9) position++;
+  // In the indentation, use the first key of the line.
+  position = Math.max(position, toByteOffset(index, line, character));
+
+  let found = -1;
+  // Records are in file order.
+  for (let record = 0; record < index.recordCount; record++) {
+    const start = record * RECORD_SIZE, isQuoted = (records[start + OFFSET_META] >> 16 & FLAG_QUOTED) !== 0;
+    if (records[start + OFFSET_KEY_START] - (isQuoted ? 1 : 0) > position) break;
+    found = record;
+  }
+  // That key can end on an earlier line. Its parents are then the only ones that contain this line.
+  while (found >= 0 && records[found * RECORD_SIZE + OFFSET_VALUE_END] < lineStart) found = records[found * RECORD_SIZE + OFFSET_PARENT];
+  return found < 0 ? '' : formatPath(index, found);
 }

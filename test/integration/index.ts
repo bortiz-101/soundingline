@@ -157,6 +157,61 @@ const tests: Record<string, () => Promise<unknown>> = {
     await pressEscape();
   },
 
+  async 'results are correct after rapid edits, new line endings and undo'() {
+    const editor = await openText(sampleText), { document } = editor;
+    const getHits = async () => {
+      const quickPick = await openQuickPick();
+      await search('*');
+      const hits = quickPick.items.map((item) => item.hit);
+      await pressEscape();
+      return hits;
+    };
+    const originalHits = await getHits();
+    for (let i = 0; i < 30; i++) {
+      await editor.edit((builder) => {
+        builder.insert(new vscode.Position(0, 0), `🚀${i}: 1\n`);
+        builder.replace(new vscode.Range(4, 0, 4, 1), i % 2 ? 'é' : '\n');
+      });
+    }
+    await editor.edit((builder) => builder.setEndOfLine(vscode.EndOfLine.CRLF));
+    await editor.edit((builder) => builder.insert(new vscode.Position(3, 0), 'crlf: 1\n'));
+    const editedHits = await getHits();
+    await openText(document.getText());
+    assert.deepEqual(editedHits, await getHits());
+
+    await vscode.window.showTextDocument(document);
+    while (document.getText() !== sampleText) await executeCommand('undo');
+    assert.deepEqual(await getHits(), originalHits);
+  },
+
+  async 'the search continues after a worker stops'() {
+    await openText(sampleText);
+    const quickPick = await openQuickPick();
+    await search('zeta');
+    for (const worker of ['index', 'query']) {
+      Reflect.get(Reflect.get(keyFinder, 'client'), 'workers')[worker].postMessage(null); // Causes an error in the worker.
+      await search('alpha');
+      assert.equal(quickPick.items[0].label, 'alpha');
+      await search('zeta');
+      assert.equal(quickPick.items[0].label, 'zeta');
+    }
+    await pressEscape();
+  },
+
+  async 'a copied path finds the same key again'() {
+    const editor = await openText(sampleText);
+    const position = editor.document.positionAt(sampleText.indexOf('alpha'));
+    editor.selection = new vscode.Selection(position, position);
+    await executeCommand('soundingline.copyPath');
+    const path = await vscode.env.clipboard.readText();
+    assert.equal(path, '.spec."a.b".alpha');
+    const quickPick = await openQuickPick();
+    await search(path);
+    assert.deepEqual(quickPick.items.map((item) => item.hit!.line), [position.line]);
+    assert.equal(quickPick.items[0].buttons![0].tooltip, 'Copy Path');
+    await pressEscape();
+  },
+
   async 'a document is found again after searching another one'() {
     const first = await openText('first: 1\n');
     for (const [editor, key] of [[first, 'first'], [await openText('second: 1\n'), 'second'], [first, 'first']] as const) {

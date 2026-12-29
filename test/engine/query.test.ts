@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
-import { Query } from '../../src/engine/query.ts';
+import { findPathAt, Query } from '../../src/engine/query.ts';
 import { scan } from '../../src/engine/scan.ts';
 
 const index = scan(new TextEncoder().encode(`
@@ -82,4 +82,31 @@ test('every path finds its own key again', () => {
 test('the limit applies to the hits and not to the total', () => {
   const { hits, total } = new Query('replicas').run(index, 2);
   assert.deepEqual([hits.length, total], [2, 4]);
+});
+
+test('finds the path at a position', () => {
+  const text = [
+    'spec: # comment',
+    '  list:',
+    '  - name: web',
+    '',
+    '    "a.b": |',
+    '      text: 1',
+    '# comment',
+    'flow: {x: 1, 🚀: 2,',
+    '  y: 3',
+    '}',
+    '---',
+    '# only a comment',
+  ];
+  const source = new TextEncoder().encode(text.join('\n'));
+  // Line, column and the expected path.
+  const positions: [number, number, string][] = [
+    [0, 0, '.spec'], [0, 12, '.spec'], [1, 0, '.spec.list'], [2, 2, '.spec.list[0]'], [2, 6, '.spec.list[0].name'],
+    [2, 13, '.spec.list[0].name'], [3, 0, '.spec.list[0]'], [4, 4, '.spec.list[0]."a.b"'], [5, 9, '.spec.list[0]."a.b"'],
+    [7, 7, '.flow.x'], [7, 13, '.flow.🚀'], [7, 17, '.flow.🚀'], [8, 0, '.flow.y'], [9, 0, '.flow'], [11, 3, ''],
+  ];
+  const allLines = scan(source, false);
+  for (const [line, character, path] of positions) assert.equal(findPathAt(allLines, line, character), path, `${line}:${character}`);
+  assert.equal(findPathAt(scan(new Uint8Array(0), false), 0, 0), '');
 });

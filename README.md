@@ -18,6 +18,15 @@ Each row shows the key, its parent path, the Kubernetes resource and the line nu
 | Enter | Moves the cursor to the result |
 | Escape | Returns to the original cursor and scroll position |
 
+## Copy a path
+
+There are two ways to copy the full path of a key, such as `.spec.containers[0].image`:
+
+- In the list, select the copy button of a row.
+- In the editor, place the cursor on a key or its value and run **Soundingline: Copy Path at Cursor**.
+
+The path is also a valid query, so you can paste it into the list to find the key again.
+
 ## Query syntax
 
 | Query | Finds |
