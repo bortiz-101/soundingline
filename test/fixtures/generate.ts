@@ -55,6 +55,11 @@ const sources = [
     url: `${github}/prometheus-community/helm-charts/releases/download/kube-prometheus-stack-96.9.6/kube-prometheus-stack-96.9.6.tgz`,
     sha256: '6ce65a31760ed2dc3cdf3e674afd8c8f3ce0f545f37cdb084338081217967464',
   },
+  {
+    fileName: 'yaml-test-suite.tgz',
+    url: 'https://codeload.github.com/yaml/yaml-test-suite/tar.gz/refs/tags/data-2022-01-17',
+    sha256: 'ccae49c1d010d27c20d315969a97752f95b14642fc1e73755db4eb2df4bb0256',
+  },
 ];
 
 /** Downloads a source unless it is already there, then checks its hash. */
@@ -142,6 +147,13 @@ function writeHelmTemplates(): void {
   writeFixture('helm-templates.yaml', joinDocuments(templates));
 }
 
+/** The official tests for YAML parsers. Each folder holds one test. */
+function writeYamlTestSuite(): void {
+  const folder = path.join(outputFolder, 'yaml-test-suite');
+  fs.mkdirSync(folder);
+  execFileSync('tar', ['-xzf', path.join(downloadsFolder, 'yaml-test-suite.tgz'), '-C', folder, '--strip-components=1']);
+}
+
 /** Damages every third document in one of four ways. The other documents stay valid. */
 function writeBrokenFile(): void {
   const leaveQuoteOpen = (document: string) => document.replace(/^( +)name: (.*)$/m, '$1name: "$2');
@@ -204,6 +216,7 @@ writeMultiDocumentFile();
 writeSingleDocumentFile();
 writeLargeJson();
 writeHelmTemplates();
+writeYamlTestSuite();
 writeBrokenFile();
 writeUnicodeFile();
 writeWorkspace();

@@ -67,12 +67,12 @@ export interface Problem {
 /** The result of scanning one file. */
 export interface DocumentIndex {
   /** The scanned text as UTF-8. Records point into it. */
-  source: Uint8Array;
+  source: Uint8Array<ArrayBuffer>;
   /** Record storage. It can be longer than the records in use, so stop at `recordCount`. */
-  records: Int32Array;
+  records: Int32Array<ArrayBuffer>;
   recordCount: number;
   /** Byte position of the start of each line. */
-  lineStarts: Int32Array;
+  lineStarts: Int32Array<ArrayBuffer>;
   /** The first 1,000 problems. */
   problems: Problem[];
   /** True if the text contains `{{ }}` templates, which are skipped without being understood. */
@@ -134,7 +134,7 @@ const FLOW_ITEM_COUNT = 4;
 const isBlank = (char: number): boolean => char === SPACE || char === TAB;
 
 /** Finds the byte position of the start of every line. */
-function findLineStarts(source: Uint8Array): Int32Array {
+function findLineStarts(source: Uint8Array): Int32Array<ArrayBuffer> {
   let lineStarts = new Int32Array(Math.floor(source.length / 32) + 16);
   let count = 1; // The first line starts at 0.
   for (let position = 0; position < source.length; position++) {
@@ -157,9 +157,9 @@ function findLineStarts(source: Uint8Array): Int32Array {
  * @param isCancelled - Checked regularly, so that a long scan can stop early.
  * @returns The index, or `undefined` if the scan was cancelled.
  */
-export function scan(source: Uint8Array, isJson: boolean): DocumentIndex;
-export function scan(source: Uint8Array, isJson: boolean, isCancelled: IsCancelled): DocumentIndex | undefined;
-export function scan(source: Uint8Array, isJson: boolean, isCancelled?: IsCancelled): DocumentIndex | undefined {
+export function scan(source: Uint8Array<ArrayBuffer>, isJson: boolean): DocumentIndex;
+export function scan(source: Uint8Array<ArrayBuffer>, isJson: boolean, isCancelled: IsCancelled): DocumentIndex | undefined;
+export function scan(source: Uint8Array<ArrayBuffer>, isJson: boolean, isCancelled?: IsCancelled): DocumentIndex | undefined {
   return new Scanner(source, isJson, isCancelled).run();
 }
 
@@ -170,9 +170,9 @@ export function scan(source: Uint8Array, isJson: boolean, isCancelled?: IsCancel
  * including, `end`. In block content, `end` is the end of the current line.
  */
 class Scanner {
-  private readonly source: Uint8Array;
+  private readonly source: Uint8Array<ArrayBuffer>;
   private readonly isJson: boolean;
-  private readonly lineStarts: Int32Array;
+  private readonly lineStarts: Int32Array<ArrayBuffer>;
   private readonly isCancelled: IsCancelled | undefined;
 
   private records: Int32Array<ArrayBuffer>;
@@ -186,11 +186,13 @@ class Scanner {
   /** Byte position after the last token. Closing a collection uses it as the collection's end. */
   private lastEnd = 0;
   private blockFrames = new Int32Array(64 * FRAME_SIZE);
+  /** Record of the last key written as `? key`, until its value is found. Otherwise -1. */
+  private explicitKey = -1;
   /** Start of the innermost block frame, or a negative number if there is none. */
   private topFrame = -FRAME_SIZE;
   private flowFrames = new Int32Array(64 * FRAME_SIZE);
 
-  constructor(source: Uint8Array, isJson: boolean, isCancelled: IsCancelled | undefined) {
+  constructor(source: Uint8Array<ArrayBuffer>, isJson: boolean, isCancelled: IsCancelled | undefined) {
     this.source = source;
     this.isJson = isJson;
     this.lineStarts = findLineStarts(source);
@@ -223,7 +225,7 @@ class Scanner {
   }
 
   private shouldStop(): boolean {
-    if (this.isCancelled !== undefined && this.isCancelled()) this.isStopped = true;
+    if (this.isCancelled?.()) this.isStopped = true;
     return this.isStopped;
   }
 
@@ -431,12 +433,14 @@ class Scanner {
       return;
     }
     if (source[position] === COLON && this.isIndicator(position, end)) {
-      // This is the value of an explicit key.
+      // This is the value of an explicit key, or of a key without a name.
       this.closeFramesForKey(indent);
-      if (this.blockFrames[this.topFrame] === indent) {
-        this.scanBlockValue(this.skipBlanks(position + 1, end), end, indent);
-        return;
-      }
+      if (this.blockFrames[this.topFrame + BLOCK_CURRENT] !== this.explicitKey) this.addKey(indent, position, position, 0);
+      this.explicitKey = -1;
+      position = this.skipBlanks(position + 1, end);
+      if (position >= end || source[position] === HASH) this.line++;
+      else this.scanBlockNode(position, end, position - lineStart);
+      return;
     }
     position = this.skipProperties(position, end);
     if (position >= end) {
@@ -473,25 +477,45 @@ class Scanner {
     }
   }
 
-  /** Scans a key written as `? key`. Its value follows on a line that starts with a colon. */
+  /**
+   * Scans a key written as `? key`. Its value follows on a line that starts with a colon.
+   *
+   * Only a name on the first line is read. A list or a mapping can also be a key, but it has no
+   * name that a query could match, so the key gets an empty name.
+   */
   private scanExplicitKey(position: number, end: number, indent: number): void {
-    position = this.skipBlanks(position + 1, end);
-    if (position >= end) {
-      this.addProblem(position, 'unsupported complex key');
-      this.line++;
-      return;
-    }
-    const char = this.source[position];
-    let textEnd: number;
+    const source = this.source;
+    position = this.skipProperties(this.skipBlanks(position + 1, end), end);
+    const char = position < end ? source[position] : HASH;
+    let textEnd = position, flags = 0;
     if (char === DOUBLE_QUOTE || char === SINGLE_QUOTE) {
       textEnd = this.findQuoteEnd(position);
+      const isClosed = textEnd > position + 1 && source[textEnd - 1] === char;
+      if (isClosed) flags = FLAG_QUOTED;
+    } else if (
+      char !== HASH && char !== LEFT_BRACE && char !== LEFT_BRACKET && char !== PIPE && char !== GREATER_THAN
+      && !(char === DASH && this.isIndicator(position, end))
+    ) {
+      textEnd = this.findPlainEnd(position, end);
+    }
+    const next = this.skipBlanks(textEnd, end);
+    if (next < end && source[next] !== HASH) {
+      this.addProblem(position, 'unsupported complex key');
+      this.addKey(indent, position, position, 0);
+    } else if (flags === FLAG_QUOTED) {
       this.addKey(indent, position + 1, textEnd - 1, FLAG_QUOTED);
     } else {
-      textEnd = this.findPlainEnd(position, end);
       this.addKey(indent, position, this.trimEnd(position, textEnd), 0);
     }
-    this.lastEnd = textEnd;
-    this.moveToLineAfter(textEnd - 1);
+    this.explicitKey = this.recordCount - 1;
+    this.moveToLineOf(textEnd - 1);
+    // Skip the rest of the key.
+    for (this.line++; this.line < this.lineStarts.length; this.line++) {
+      const start = this.lineStarts[this.line], lineEnd = this.endOfLine(this.line);
+      let content = start;
+      while (content < lineEnd && source[content] === SPACE) content++;
+      if (content < lineEnd && content - start <= indent) break;
+    }
   }
 
   /**
@@ -773,7 +797,21 @@ class Scanner {
         if (top < 0) return end;
         continue;
       }
-      if (char === COLON) {
+      if (char === QUESTION_MARK && !isJson && this.isFlowIndicator(position)) {
+        position++; // The key that follows is read like any other.
+        continue;
+      }
+      if (char === COLON && (isJson || frames[top + FLOW_CURRENT] >= 0 || this.isFlowIndicator(position))) {
+        if (frames[top + FLOW_CURRENT] < 0 && !isJson) {
+          // A key without a name, as in `{: value}`. In a list, it is a mapping with one key.
+          this.moveToLineOf(position);
+          let owner = frames[top + FLOW_OWNER];
+          if (frames[top + FLOW_IS_SEQUENCE] !== 0) {
+            owner = this.addRecord(owner, position, position, frames[top + FLOW_ITEM_COUNT]++, KIND_ITEM);
+            this.setValueKind(owner * RECORD_SIZE, VALUE_MAPPING);
+          }
+          frames[top + FLOW_CURRENT] = this.addRecord(owner, position, position, -1, KIND_KEY);
+        }
         frames[top + FLOW_EXPECTS_VALUE] = 1;
         position++;
         continue;
@@ -834,6 +872,14 @@ class Scanner {
     }
   }
 
+  /** Checks whether a `?` or `:` in a flow collection stands alone. Otherwise it is part of a text. */
+  private isFlowIndicator(position: number): boolean {
+    if (position + 1 >= this.source.length) return true;
+    const next = this.source[position + 1];
+    return next === SPACE || next === TAB || next === NEWLINE || next === CARRIAGE_RETURN || next === COMMA
+      || next === LEFT_BRACKET || next === RIGHT_BRACKET || next === LEFT_BRACE || next === RIGHT_BRACE;
+  }
+
   /** Adds a flow frame after the one at `top` and returns where it starts. */
   private openFlowCollection(top: number, owner: number, position: number): number {
     const isSequence = this.source[position] === LEFT_BRACKET;
@@ -867,13 +913,7 @@ class Scanner {
         break;
       }
       if (char === COLON) {
-        if (isJson || next + 1 >= length) break;
-        const following = source[next + 1];
-        if (
-          following === SPACE || following === TAB || following === NEWLINE || following === CARRIAGE_RETURN
-          || following === COMMA || following === LEFT_BRACKET || following === RIGHT_BRACKET
-          || following === LEFT_BRACE || following === RIGHT_BRACE
-        ) break;
+        if (isJson || this.isFlowIndicator(next)) break;
       } else if (char === HASH) {
         if (next > position && isBlank(source[next - 1])) break;
       } else if (char === SPACE || char === TAB || char === CARRIAGE_RETURN) {

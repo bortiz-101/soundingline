@@ -1,68 +1,114 @@
 /**
- * Connects the extension to the search worker.
+ * Connects the extension to the search workers.
  *
  * @module
  */
 import { join } from 'node:path';
-import { Worker } from 'node:worker_threads';
+import { MessageChannel, Worker, type MessagePort } from 'node:worker_threads';
 import * as vscode from 'vscode';
-import type { SearchResponse, WorkerRequest } from './engine/worker.ts';
+import type {
+  IndexWorkerMessage, SearchFileMessage, SearchResponse,
+} from './engine/messages.ts';
+
+interface SearchWorkers {
+  /** Indexes documents. */
+  index: Worker;
+  /** Answers searches. */
+  query: Worker;
+}
+
+/** The text of a document that the workers have, or will have soon. */
+interface SentDocument {
+  /** Version number from VS Code. It starts again when a document is closed and opened. */
+  documentVersion: number;
+  /** Version number for the workers. It never starts again. */
+  version: number;
+}
 
 /**
- * Searches documents in a worker thread, so that VS Code stays responsive.
+ * Searches documents in worker threads, so that VS Code stays responsive.
  *
- * The worker starts when it is first needed, and again after a crash.
+ * The workers start when they are first needed, and again after a crash.
  */
 export class SearchClient implements vscode.Disposable {
-  private worker: Worker | undefined;
-  /** Identifies the text that the worker has indexed. */
-  private indexedVersion = '';
+  private workers: SearchWorkers | undefined;
+  private readonly sentDocuments = new Map<string, SentDocument>();
+  private lastVersion = 0;
   private lastRequestId = 0;
   /** Functions that deliver a response, by request ID. */
   private readonly pending = new Map<number, (response: SearchResponse) => void>();
 
-  /** Sends the text of a document to the worker, unless the worker already has this version. */
-  indexDocument(document: vscode.TextDocument): void {
-    const version = `${document.uri}#${document.version}`;
-    if (version === this.indexedVersion) return;
+  private readonly closeSubscription = vscode.workspace.onDidCloseTextDocument((document) => {
+    const documentId = document.uri.toString();
+    if (!this.sentDocuments.delete(documentId)) return;
+    this.workers?.index.postMessage({ type: 'document/close', documentId } satisfies IndexWorkerMessage);
+  });
+
+  /**
+   * Sends the text of a document to the index worker, unless it already has this version.
+   *
+   * @returns The version number for the workers.
+   */
+  indexDocument(document: vscode.TextDocument): number {
+    const documentId = document.uri.toString();
+    const sent = this.sentDocuments.get(documentId);
+    if (sent?.documentVersion === document.version) return sent.version;
+    const version = ++this.lastVersion;
     const source = new TextEncoder().encode(document.getText());
-    this.post({ type: 'open', isJson: document.languageId.startsWith('json'), source }, [source.buffer]);
-    this.indexedVersion = version;
+    const message: IndexWorkerMessage = {
+      type: 'document/open', documentId, version, isJson: document.languageId.startsWith('json'), source,
+    };
+    this.getWorkers().index.postMessage(message, [source.buffer]);
+    this.sentDocuments.set(documentId, { documentVersion: document.version, version });
+    return version;
   }
 
   /**
    * Searches the current text of a document.
    *
-   * The promise stays pending if the worker stops before it answers.
+   * The promise stays pending if a worker stops before the answer arrives.
    */
   search(document: vscode.TextDocument, query: string): Promise<SearchResponse> {
-    this.indexDocument(document);
+    const version = this.indexDocument(document);
     const id = ++this.lastRequestId;
-    this.post({ type: 'search', id, query });
+    const message: SearchFileMessage = { type: 'search/file', id, documentId: document.uri.toString(), version, query };
+    this.getWorkers().query.postMessage(message);
     return new Promise((resolve) => this.pending.set(id, resolve));
   }
 
   dispose(): void {
-    void this.worker?.terminate();
+    this.closeSubscription.dispose();
+    this.stopWorkers();
   }
 
-  private post(request: WorkerRequest, transfer: ArrayBuffer[] = []): void {
-    this.worker ??= this.startWorker();
-    this.worker.postMessage(request, transfer);
+  private getWorkers(): SearchWorkers {
+    if (!this.workers) {
+      const { port1, port2 } = new MessageChannel();
+      this.workers = { index: this.startWorker('indexWorker.cjs', port1), query: this.startWorker('queryWorker.cjs', port2) };
+      this.workers.query.on('message', (response: SearchResponse) => {
+        this.pending.get(response.id)?.(response);
+        this.pending.delete(response.id);
+      });
+    }
+    return this.workers;
   }
 
-  private startWorker(): Worker {
-    const worker = new Worker(join(__dirname, 'worker.cjs'));
-    worker.on('message', (response: SearchResponse) => {
-      this.pending.get(response.id)?.(response);
-      this.pending.delete(response.id);
-    });
-    worker.on('error', () => void vscode.window.showErrorMessage('Soundingline: the search worker stopped. Run the command again.'));
-    worker.on('exit', () => {
-      this.worker = undefined;
-      this.indexedVersion = '';
-      this.pending.clear();
+  /** @param port - Connects the worker to the other worker. */
+  private startWorker(fileName: string, port: MessagePort): Worker {
+    const worker = new Worker(join(__dirname, fileName), { workerData: port, transferList: [port] });
+    worker.on('error', () => {
+      // One worker is of no use without the other, so the next search starts both again.
+      this.stopWorkers();
+      void vscode.window.showErrorMessage('Soundingline: the search worker stopped. Run the command again.');
     });
     return worker;
+  }
+
+  private stopWorkers(): void {
+    void this.workers?.index.terminate();
+    void this.workers?.query.terminate();
+    this.workers = undefined;
+    this.sentDocuments.clear();
+    this.pending.clear();
   }
 }

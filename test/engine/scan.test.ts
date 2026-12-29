@@ -4,10 +4,11 @@
  * @module
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { isMap, isSeq, LineCounter, parseAllDocuments, type Scalar } from 'yaml';
+import { isDeepStrictEqual } from 'node:util';
+import { isCollection, isMap, isSeq, LineCounter, parseAllDocuments, type Scalar } from 'yaml';
 import { Query, type Hit } from '../../src/engine/query.ts';
 import { scan } from '../../src/engine/scan.ts';
 
@@ -19,27 +20,31 @@ function listKeys(text: string, isJson = false): Hit[] {
 
 const listPaths = (text: string, isJson = false): string[] => listKeys(text, isJson).map((hit) => hit.path);
 
-/** Lists all keys with the `yaml` package, in the same form as `listKeys`. */
+/**
+ * Lists all keys with the `yaml` package, in the same form as `listKeys`.
+ *
+ * A key that is a list or a mapping has no name, so its path contains `""`.
+ */
 function listKeysWithYaml(text: string): Hit[] {
   const lineCounter = new LineCounter();
   const hits: Hit[] = [];
   const visit = (node: unknown, path: string): void => {
-    if (isSeq(node)) node.items.forEach((item, i) => visit(item, `${path}[${i}]`));
+    if (isSeq(node)) for (const [i, item] of node.items.entries()) visit(item, `${path}[${i}]`);
     if (!isMap(node)) return;
     for (const { key, value } of node.items) {
-      let [start, end] = (key as Scalar).range!;
-      if (text[start] === '"' || text[start] === "'") {
+      let [start, end] = isCollection(key) ? [0, 0] : (key as Scalar).range!;
+      if (end > start && (text[start] === '"' || text[start] === "'")) {
         start++;
         end--;
       }
       const name = text.slice(start, end);
-      const keyPath = `${path}.${/[.[\]"*: @]/.test(name) ? `"${name}"` : name}`;
+      const keyPath = `${path}.${name === '' || /[.[\]"\\*: @]/.test(name) ? `"${name.replace(/["\\]/g, '\\$&')}"` : name}`;
       const { line, col } = lineCounter.linePos(start);
       hits.push({ path: keyPath, line: line - 1, startCharacter: col - 1, endCharacter: col - 1 + name.length });
       visit(value, keyPath);
     }
   };
-  for (const document of parseAllDocuments(text, { lineCounter })) {
+  for (const document of parseAllDocuments(text, { lineCounter, uniqueKeys: false, resolveKnownTags: false })) {
     assert.deepEqual(document.errors, []);
     visit(document.contents, '');
   }
@@ -55,6 +60,34 @@ for (const file of ['torture.yaml', 'generated/cert-manager-1m.yaml', 'generated
   });
 }
 
+/** Tests of the YAML test suite whose paths differ on purpose. */
+const knownDifferences: Record<string, string> = {
+  '2SXE': '`*a:` is read as an alias and a colon. YAML allows the colon in the name of the alias.',
+  '4FJ6': 'A list is a key inside brackets.',
+  '5WE3': 'Block text is a key. It gets an empty name.',
+  '6BFJ': 'A list in brackets is a key.',
+  '9MMW': 'A mapping is a key inside brackets.',
+  'DFF7': 'A `?` in brackets has nothing after it.',
+  'JTV5': 'A key has more than one line. Only the first line is used.',
+  'KK5P': 'Block text is a key. It gets an empty name.',
+  'LX3P': 'A list in brackets is a key.',
+  'Q9WF': 'A mapping in braces is a key. Its own keys are listed instead.',
+};
+
+test('finds the same paths as the yaml package in the YAML test suite', () => {
+  const folder = join(import.meta.dirname, '../fixtures/generated/yaml-test-suite');
+  const names = readdirSync(folder, { recursive: true, encoding: 'utf8' })
+    // `name` and `tags` contain links to the same tests. An `error` file marks invalid YAML.
+    .filter((file) => file.endsWith('in.yaml') && !/^(name|tags)\b/.test(file) && !existsSync(join(folder, file, '../error')))
+    .map((file) => file.slice(0, -'/in.yaml'.length));
+  assert.equal(names.length, 308);
+  const differences = names.filter((name) => {
+    const text = readFileSync(join(folder, name, 'in.yaml'), 'utf8').replace(/^\uFEFF/, '');
+    return !isDeepStrictEqual(listPaths(text), listKeysWithYaml(text).map((hit) => hit.path));
+  });
+  assert.deepEqual(differences.sort(), Object.keys(knownDifferences).sort());
+});
+
 test('reads JSON with comments', () => {
   const text = '{\n  // "no": 1\n  "a": [1, {"b.c": 2}], /* "no": 1 */\n  "d": {"e": null},\n}';
   assert.deepEqual(listPaths(text, true), ['.a', '.a[1]."b.c"', '.d', '.d.e']);
@@ -66,6 +99,11 @@ test('continues after a broken document', () => {
     assert.equal(listPaths(text).at(-1), '.next', broken);
     assert.notEqual(scan(encoder.encode(text), false).problems.length, 0, broken);
   }
+});
+
+test('reads an explicit key with an unclosed quote', () => {
+  assert.deepEqual(listPaths("? 'abc\nnext: 1\n"), [".'abc", '.next']);
+  assert.deepEqual(listPaths("? '"), [".'"]);
 });
 
 test('skips templates and marks the result as approximate', () => {

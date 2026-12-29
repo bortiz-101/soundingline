@@ -7,7 +7,7 @@
  * @module
  */
 import * as vscode from 'vscode';
-import type { ResourceHit } from './engine/worker.ts';
+import type { ResourceHit } from './engine/messages.ts';
 import { SearchClient } from './searchClient.ts';
 
 /** VS Code does not share files above this size with extensions. */
@@ -127,7 +127,7 @@ export class KeyFinder implements vscode.Disposable {
         if (!isAccepted) restoreEditor();
         latestSearch++; // Ignore results that are still on their way.
         this.quickPick = undefined;
-        subscriptions.forEach((subscription) => subscription.dispose());
+        for (const subscription of subscriptions) subscription.dispose();
         quickPick.dispose();
       }),
     ];
@@ -149,7 +149,7 @@ function getKeyRange(hit: ResourceHit): vscode.Range {
  */
 function createHitItem(hit: ResourceHit): HitItem {
   const path = hit.path.replace(/^\./, '');
-  const keyStart = /(?:"[^"]*"|[^."[\]]+)(?:\[\d+\])*$/.exec(path)?.index ?? 0;
+  const keyStart = /(?:"(?:[^"\\]|\\.)*"|[^."[\]]+)(?:\[\d+\])*$/.exec(path)?.index ?? 0;
   const parentPath = path.slice(0, keyStart).replace(/\.$/, '');
   return {
     label: path.slice(keyStart),

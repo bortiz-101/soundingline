@@ -35,7 +35,9 @@ Each row shows the key, its parent path, the Kubernetes resource and the line nu
 | `@Deployment spec.**.image` | A path in every resource of one kind |
 
 - The last part of a path can be incomplete. The other parts must match a whole key.
-- Upper and lower case are treated as equal unless the path or value contains a capital letter.
+- Upper and lower case are treated as equal unless the path or value contains a capital letter. The same rule applies to the resource after `@`.
+- A key that contains dots is also found without quotes, as long as nothing else matches.
+- Inside quotes, write `\"` for a quote and `\\` for a backslash.
 
 ## Limits
 
